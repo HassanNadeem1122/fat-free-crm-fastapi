@@ -33,7 +33,6 @@ from enum import Enum
 from typing import TYPE_CHECKING, List, Optional
 
 from sqlalchemy import (
-    BigInteger,
     Boolean,
     DateTime,
     ForeignKey,
@@ -48,7 +47,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from database import Base
+from database import Base, BigIntPK
 
 if TYPE_CHECKING:
     from .contact import Contact
@@ -113,7 +112,7 @@ class Lead(Base):
     # -------------------------------------------------------------------------
     # Primary key
     # -------------------------------------------------------------------------
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
 
     # -------------------------------------------------------------------------
     # Foreign keys

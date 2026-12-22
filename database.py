@@ -21,8 +21,19 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
-from sqlalchemy.orm import DeclarativeBase, MappedColumn, mapped_column
-from sqlalchemy import DateTime, func
+from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy import BigInteger, Integer
+
+# ---------------------------------------------------------------------------
+# Primary key type
+# Rails: bigint primary keys (the Rails 5.1+ default).
+# PostgreSQL turns a BigInteger primary key into BIGSERIAL and numbers rows
+# itself. SQLite only auto-numbers a column declared exactly "INTEGER PRIMARY
+# KEY", so a plain BigInteger key gets no value there and every INSERT fails
+# with "NOT NULL constraint failed: <table>.id". The variant keeps BIGINT on
+# PostgreSQL and uses INTEGER on SQLite (which is 64-bit anyway).
+# ---------------------------------------------------------------------------
+BigIntPK = BigInteger().with_variant(Integer, "sqlite")
 
 # ---------------------------------------------------------------------------
 # Database URL

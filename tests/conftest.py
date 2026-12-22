@@ -8,15 +8,17 @@
 #   Python: pytest + pytest-asyncio + httpx AsyncClient + SQLite in-memory
 # ---------------------------------------------------------------------------
 
-import asyncio
 from typing import AsyncGenerator
 
+import bcrypt
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
 
-from auth import create_access_token, hash_password
+from auth import create_access_token
 from database import Base, get_db
 from main import app
 
@@ -26,23 +28,41 @@ from main import app
 # ---------------------------------------------------------------------------
 TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 
+# One real bcrypt hash of "password", computed once per test run at the
+# cheapest cost bcrypt allows. Hashing at the production cost for every test
+# added about half a second per test and told us nothing new.
+TEST_PASSWORD = "password"
+TEST_PASSWORD_HASH = bcrypt.hashpw(
+    TEST_PASSWORD.encode(), bcrypt.gensalt(rounds=4)
+).decode()
 
-@pytest_asyncio.fixture(scope="session")
-def event_loop():
-    """Rails: no equivalent — async test event loop management."""
-    loop = asyncio.new_event_loop()
-    yield loop
-    loop.close()
 
-
-@pytest_asyncio.fixture(scope="session")
+@pytest_asyncio.fixture
 async def test_engine():
-    """Create engine and schema once per test session."""
+    """
+    Rails: DatabaseCleaner — every test starts from an empty database.
+
+    Each test gets its own in-memory SQLite database. The routes commit for
+    real (as they do in production), so wrapping a test in a transaction and
+    rolling it back does not isolate anything: the commit inside the route
+    ends that transaction. Building a fresh schema per test costs a few
+    milliseconds and cannot leak rows between tests.
+    """
     engine = create_async_engine(
         TEST_DATABASE_URL,
         connect_args={"check_same_thread": False},
+        poolclass=StaticPool,  # one shared connection = one in-memory database
         echo=False,
     )
+
+    # PostgreSQL always enforces foreign keys; make SQLite do the same so a
+    # dangling reference fails in tests the way it would in production.
+    @event.listens_for(engine.sync_engine, "connect")
+    def _enable_foreign_keys(dbapi_connection, _record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
     async with engine.begin() as conn:
         # Import all models to register with Base
         from models.account import Account, AccountContact, AccountOpportunity  # noqa
@@ -54,39 +74,49 @@ async def test_engine():
 
     yield engine
 
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
     await engine.dispose()
 
 
-@pytest_asyncio.fixture
-async def db_session(test_engine) -> AsyncGenerator[AsyncSession, None]:
-    """
-    Rails: DatabaseCleaner strategy :transaction — rolls back after each test.
-    Each test gets a fresh transaction that is rolled back on completion.
-    """
-    session_factory = async_sessionmaker(
+@pytest.fixture
+def session_factory(test_engine):
+    """Session factory bound to this test's database (mirrors database.py)."""
+    return async_sessionmaker(
         bind=test_engine,
         class_=AsyncSession,
         expire_on_commit=False,
         autoflush=False,
     )
-    async with session_factory() as session:
-        async with session.begin():
-            yield session
-            await session.rollback()
 
 
 @pytest_asyncio.fixture
-async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
+async def db_session(session_factory) -> AsyncGenerator[AsyncSession, None]:
+    """
+    A session for arranging data and checking results directly in a test.
+    It is separate from the sessions the app uses, so call
+    `await db_session.commit()` after adding rows the API should see.
+    """
+    async with session_factory() as session:
+        yield session
+
+
+@pytest_asyncio.fixture
+async def client(session_factory) -> AsyncGenerator[AsyncClient, None]:
     """
     Rails: spec/support/request_helpers.rb — configures request helpers.
     Provides an httpx AsyncClient connected to the test app.
-    Overrides the DB dependency to use the test transaction session.
+
+    The override below is the production `get_db` with the test database
+    swapped in: one session per request, commit on success, rollback on error.
     """
 
     async def override_get_db():
-        yield db_session
+        async with session_factory() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
 
     app.dependency_overrides[get_db] = override_get_db
 
@@ -97,59 +127,80 @@ async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
     app.dependency_overrides.clear()
 
 
+async def _create_user(session_factory, **fields):
+    from models.user import User
+
+    async with session_factory() as session:
+        user = User(hashed_password=TEST_PASSWORD_HASH, active=True, **fields)
+        session.add(user)
+        await session.commit()
+        return user
+
+
 @pytest_asyncio.fixture
-async def test_user(db_session: AsyncSession):
+async def test_user(session_factory):
     """
     Rails: FactoryBot.create(:user) — creates a real user in DB for auth tests.
-    Required because get_current_user now verifies user exists in DB.
+    Required because get_current_user verifies the user exists in the DB.
     """
-    from models.user import User
-    user = User(
+    return await _create_user(
+        session_factory,
         id=1,
         email="test@example.com",
-        hashed_password=hash_password("password"),
         first_name="Test",
         last_name="User",
         admin=False,
-        active=True,
     )
-    db_session.add(user)
-    await db_session.flush()
-    return user
 
 
 @pytest_asyncio.fixture
-async def admin_user(db_session: AsyncSession):
+async def other_user(session_factory):
+    """A second ordinary user, for testing who can see and change what."""
+    return await _create_user(
+        session_factory,
+        id=2,
+        email="other@example.com",
+        first_name="Other",
+        last_name="User",
+        admin=False,
+    )
+
+
+@pytest_asyncio.fixture
+async def admin_user(session_factory):
     """Rails: FactoryBot.create(:admin_user)"""
-    from models.user import User
-    user = User(
+    return await _create_user(
+        session_factory,
         id=99,
         email="admin@example.com",
-        hashed_password=hash_password("password"),
         first_name="Admin",
         last_name="User",
         admin=True,
-        active=True,
     )
-    db_session.add(user)
-    await db_session.flush()
-    return user
 
 
-@pytest_asyncio.fixture
-def auth_headers() -> dict:
+@pytest.fixture
+def auth_headers(test_user) -> dict:
     """
     Rails: Devise test helpers (sign_in user) / request.headers["Authorization"].
-    Returns JWT Bearer headers for an authenticated test user.
+    Returns JWT Bearer headers for the test user. Depending on `test_user`
+    matters: a token for a user that is not in the database is rejected.
     """
-    token = create_access_token(user_id=1, email="test@example.com", is_admin=False)
+    token = create_access_token(user_id=test_user.id, email=test_user.email, is_admin=False)
     return {"Authorization": f"Bearer {token}"}
 
 
-@pytest_asyncio.fixture
-def admin_headers() -> dict:
+@pytest.fixture
+def other_headers(other_user) -> dict:
+    """Bearer headers for the second user."""
+    token = create_access_token(user_id=other_user.id, email=other_user.email, is_admin=False)
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def admin_headers(admin_user) -> dict:
     """Rails: sign_in admin_user"""
-    token = create_access_token(user_id=99, email="admin@example.com", is_admin=True)
+    token = create_access_token(user_id=admin_user.id, email=admin_user.email, is_admin=True)
     return {"Authorization": f"Bearer {token}"}
 
 

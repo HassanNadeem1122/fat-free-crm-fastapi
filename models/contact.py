@@ -32,7 +32,6 @@ from datetime import date, datetime
 from typing import TYPE_CHECKING, List, Optional
 
 from sqlalchemy import (
-    BigInteger,
     Boolean,
     Date,
     DateTime,
@@ -48,7 +47,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from database import Base
+from database import Base, BigIntPK
 
 if TYPE_CHECKING:
     from .account import AccountContact
@@ -77,7 +76,7 @@ class Contact(Base):
     # -------------------------------------------------------------------------
     # Primary key
     # -------------------------------------------------------------------------
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
 
     # -------------------------------------------------------------------------
     # Foreign keys
@@ -334,7 +333,7 @@ class ContactOpportunity(Base):
 
     __tablename__ = "contact_opportunities"
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
     contact_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("contacts.id", ondelete="CASCADE"), index=True
     )
