@@ -18,7 +18,7 @@ I did the review and the fixes working with Claude Code. The commits carry its c
 | Migrations | none, although the README named Alembic | one Alembic revision, checked by a test |
 | Fresh clone runs | only with PostgreSQL set up | yes, on a local SQLite file |
 | Checked on PostgreSQL | no | migration and a 39-step smoke test, in CI |
-| Known advisories in pinned dependencies | 27 in 4 packages | unchanged, see "Dependencies" |
+| Known advisories in pinned dependencies | 27 in 4 packages | none, after a separate upgrade |
 
 ## Why the suite failed
 
@@ -149,7 +149,7 @@ Check out a commit, install its requirements and run `pytest tests/ -q`.
 | `e271f3a` | CI, smoke test, requirements cleanup | 121 passed |
 | `809ce63` | second-pass fixes and 21 more tests | 142 passed |
 
-All runs: Python 3.12 on Windows 11, pinned dependencies, SQLite. CI repeated the last one on Linux with Python 3.11 and 3.12: 142 passed on each.
+All runs: Python 3.12 on Windows 11, the original 2024 dependency versions, SQLite. CI repeated the last one on Linux with Python 3.11 and 3.12: 142 passed on each.
 
 ### Other checks
 
@@ -163,7 +163,7 @@ All runs: Python 3.12 on Windows 11, pinned dependencies, SQLite. CI repeated th
 
 ### Dependencies
 
-`pip-audit` on the pinned versions reports 27 distinct advisories in 4 packages (run on 22 December 2026):
+The first version pinned its dependencies to releases from 2024. `pip-audit` on those versions reported 27 distinct advisories in 4 packages (run on 22 December 2026):
 
 | Package | Pinned | Advisories | Fixed in |
 |---|---|---|---|
@@ -172,18 +172,46 @@ All runs: Python 3.12 on Windows 11, pinned dependencies, SQLite. CI repeated th
 | orjson (via FastAPI 0.111.0) | 3.13.0 | 4 | no fixed release listed |
 | pytest | 8.2.0 | 1 | 9.0.3 |
 
-I have not worked out which of these this application can actually reach.
+I did not work out which of these the application could actually reach.
 
-I also installed the current release of every dependency into a separate environment (FastAPI 0.168, Starlette 1.11, SQLAlchemy 2.1, Pydantic 2.14, PyJWT 2.15 and the rest). The full suite passes there without code changes (142 passed), and `pip-audit` reports no known vulnerabilities for that set. FastAPI no longer pulls in orjson.
+I kept the upgrade out of the bug-fix branch. Moving FastAPI across 57 minor releases and Starlette across a major version deserved its own review, so it went in as a second pull request once the fixes were merged.
 
-The upgrade is not applied on this branch. Moving FastAPI across 57 minor releases and Starlette across a major version is a decision of its own, and I want it reviewed separately from the bug fixes.
+| Package | Before | After |
+|---|---|---|
+| FastAPI | 0.111.0 | 0.168.4 |
+| Starlette (installed by FastAPI) | 0.37.2 | 1.11.2 |
+| Uvicorn | 0.29.0 | 0.58.0 |
+| SQLAlchemy | 2.0.30 | 2.1.10 |
+| asyncpg | 0.29.0 | 0.32.0 |
+| aiosqlite | 0.20.0 | 0.22.1 |
+| Alembic | 1.13.1 | 1.20.1 |
+| Pydantic | 2.7.1 | 2.14.4 |
+| email-validator | 2.1.1 | 2.4.0 |
+| PyJWT | 2.8.0 | 2.15.1 |
+| bcrypt | 4.1.3 | 5.1.0 |
+| pytest | 8.2.0 | 9.2.0 |
+| pytest-asyncio | 0.23.6 | 1.5.0 |
+| httpx | 0.27.0 | 0.29.0 |
+
+The application code did not change for the upgrade. The only edits besides the version numbers are one line of pytest configuration and a filter on one test that signs a token with a deliberately short key, which newer PyJWT warns about.
+
+What I checked, in a new virtual environment built from `requirements-dev.txt` alone:
+
+- The suite: 142 passed, with no warnings. It also passes with deprecation warnings turned into errors.
+- Migrations up, `alembic check`, the 39 smoke checks and the downgrade, on SQLite.
+- A live uvicorn server: health, API docs, register, create and list over HTTP.
+- `pip-audit` on all 35 installed packages: no known vulnerabilities (run on 23 December 2026). FastAPI no longer installs orjson.
+
+CI repeats the suite on Python 3.11 and 3.12 and the PostgreSQL job against the new versions on every pull request, so the asyncpg and SQLAlchemy upgrades are exercised on PostgreSQL there and not on my machine.
+
+An audit is a snapshot. New advisories will be published against these versions too, and nothing in the repository re-runs the audit on a schedule.
 
 ## What is not done or not verified
 
 - **PostgreSQL beyond the smoke test.** The machine I worked on has neither PostgreSQL nor Docker, so PostgreSQL runs only in CI, and only the migration and the 39 smoke checks run there. Two things the scans flagged are still open. Foreign-key columns are `INTEGER` while the keys they point at are `BIGINT`, which mirrors upstream's schema and works in the smoke test, but an id above 2,147,483,647 is untested. And values that overflow a column may fail differently than on SQLite.
 - **The pytest suite itself only runs on SQLite.** Its fixtures insert users with fixed ids, which would collide with PostgreSQL sequences. The smoke script is the PostgreSQL check.
 - **Platforms.** Run on Windows locally and on Linux in CI. Not run on macOS.
-- **Dependency upgrade.** Tested, not applied. See above.
+- **No scheduled dependency audit.** The pins are current as of 23 December 2026 and nothing checks them again automatically.
 - **Parity with Rails.** I matched behaviour by reading the Rails source. I did not run Fat Free CRM next to this port and compare responses, so there is no differential test.
 - **Response headers under a real server.** The vCard filename is sanitized and tested through the ASGI test client. I did not test how uvicorn treats a CR or LF in that header.
 - **Speed.** Not measured.
