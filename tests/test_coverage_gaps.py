@@ -88,26 +88,22 @@ class TestListFilters:
     async def test_assigned_to_and_created_by(
         self, client: AsyncClient, auth_headers: dict, other_headers: dict, test_user, other_user
     ):
-        for resource, make in (
-            ("accounts", make_account_payload),
-            ("contacts", make_contact_payload),
-            ("leads", make_lead_payload),
-            ("opportunities", make_opportunity_payload),
-        ):
+        def named(label: str) -> dict:
+            """Fields that keep three records of one kind apart."""
+            return {"last_name": label, "email": f"{label.lower()}@example.com"}
+
+        cases = (
+            ("accounts", make_account_payload, lambda label: {"name": label}),
+            ("contacts", make_contact_payload, named),
+            ("leads", make_lead_payload, named),
+            ("opportunities", make_opportunity_payload, lambda label: {"name": label}),
+        )
+        for resource, make, distinct in cases:
             mine = await _create(client, resource, make(), auth_headers)
             handed_over = await _create(
-                client, resource, make(name="Second", last_name="Second", email="second@example.com",
-                                       assigned_to=other_user.id)
-                if resource in ("accounts", "opportunities")
-                else make(last_name="Second", email="second@example.com", assigned_to=other_user.id),
-                auth_headers,
+                client, resource, make(**distinct("Second"), assigned_to=other_user.id), auth_headers
             )
-            theirs = await _create(
-                client, resource,
-                make(name="Third") if resource in ("accounts", "opportunities")
-                else make(last_name="Third", email="third@example.com"),
-                other_headers,
-            )
+            theirs = await _create(client, resource, make(**distinct("Third")), other_headers)
 
             assert await _ids(client, resource, auth_headers, assigned_to=other_user.id) == {
                 handed_over["id"]

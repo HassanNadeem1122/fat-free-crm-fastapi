@@ -12,8 +12,9 @@ After publishing the first version I went back and reviewed it properly. The tes
 
 | | First version | Now |
 |---|---|---|
-| Test suite | 43 failed, 1 passed | 121 passed |
-| Tests | 44 | 121 |
+| Test suite | 43 failed, 1 passed | 142 passed |
+| Tests | 44 | 142 |
+| Line coverage | not measurable | 94% |
 | SQL statements per list request | 8 to 18 | 5 or 6 |
 | Database migrations | none | Alembic, checked against the models by a test |
 | Runs from a fresh clone | needs PostgreSQL | yes, on a local SQLite file |
@@ -59,6 +60,8 @@ curl localhost:8000/api/v1/accounts -H 'Authorization: Bearer <access_token>'
 | `CORS_ORIGINS` | none | Comma-separated list of browser origins allowed to call the API. |
 | `AUTO_CREATE_TABLES` | on for SQLite, off otherwise | Set to `1` or `0` to override. On PostgreSQL, use the migrations. |
 
+The SQLite development database is built straight from the models, without Alembic, and existing tables are never altered. Delete `crm_dev.db` after you change a model.
+
 ### PostgreSQL
 
 ```bash
@@ -84,6 +87,7 @@ The suite needs no database server. Each test gets its own in-memory SQLite data
 | `test_auth.py` | Registration, login, token checks, signing-key rules, CORS |
 | `test_authorization.py` | Two real users: who can see, change, link and restore what |
 | `test_regressions.py` | One test per defect found in the review |
+| `test_coverage_gaps.py` | Routes and list filters that no earlier test reached |
 | `test_query_counts.py` | SQL statements per request, and that the count does not grow with the data |
 | `test_migrations.py` | The migrations build the schema the models describe, and roll back cleanly |
 
@@ -153,6 +157,10 @@ PUT    /opportunities/{id}/restore
 
 Errors always have the same shape: `{"error": "..."}`, with an added `"errors"` object of field messages when validation fails.
 
+Lead status, lead source and opportunity stage accept the default lists from Fat Free CRM's `config/settings.default.yml`. Fat Free CRM lets an administrator change those lists. Here they are fixed in code.
+
+The review changed the API in ways that would break a client written for the first version. The case study lists them.
+
 ## How Rails patterns translate
 
 | Rails | Here |
@@ -201,7 +209,7 @@ schemas/                request and response models
 routers/                one router per module, shared rules in common.py
 migrations/             Alembic environment and revisions
 scripts/smoke_test.py   end-to-end check against a real database
-tests/                  121 tests
+tests/                  142 tests
 docs/CASE_STUDY.md      the review, the fixes and the evidence
 ```
 
