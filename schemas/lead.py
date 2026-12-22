@@ -17,12 +17,14 @@
 #   add_comment_by_user     → comment_body in LeadCreate
 # ---------------------------------------------------------------------------
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .contact import AddressCreate
+from .common import Email, Money, PatchModel
+from .contact import AddressCreate, AddressResponse
+from .opportunity import OPPORTUNITY_STAGE_VALUES
 
 
 # ---------------------------------------------------------------------------
@@ -66,8 +68,8 @@ class LeadBase(BaseModel):
     source: Optional[LEAD_SOURCE_VALUES] = None  # type: ignore[valid-type]
     referred_by: Optional[str] = Field(None, max_length=64)
 
-    email: Optional[EmailStr] = None
-    alt_email: Optional[EmailStr] = None
+    email: Optional[Email] = None
+    alt_email: Optional[Email] = None
     phone: Optional[str] = Field(None, max_length=32)
     mobile: Optional[str] = Field(None, max_length=32)
 
@@ -97,21 +99,33 @@ class LeadBase(BaseModel):
 class LeadCreate(LeadBase):
     """
     Schema for POST /leads.
-    Rails: LeadsController#create with save_with_permissions and add_comment_by_user.
+    Rails: LeadsController#create with save_with_permissions.
+    The owner (user_id) is taken from the login token, never from the body.
     """
-    user_id: Optional[int] = Field(None, description="Owner user ID (set server-side)")
 
-    # Rails: params[:comment_body] — inline comment on lead creation
+    # Rails: params[:comment_body] → @lead.add_comment_by_user(...)
+    # Comments are not ported. The first version accepted this text and threw
+    # it away; refusing it is the honest answer until there is somewhere to
+    # store it.
     comment_body: Optional[str] = Field(
-        None, description="Optional comment to add on creation (Rails: @comment_body)"
+        None, description="Not supported: comments are not part of this port"
     )
+
+    @field_validator("comment_body")
+    @classmethod
+    def comments_not_supported(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v.strip():
+            raise ValueError("Comments are not supported by this API; the text would be lost")
+        return None
 
 
 # ---------------------------------------------------------------------------
 # Update schema — all fields optional
 # ---------------------------------------------------------------------------
-class LeadUpdate(BaseModel):
-    """Schema for PATCH /leads/{id}."""
+class LeadUpdate(PatchModel):
+    """Schema for PATCH /leads/{id}. Send null to clear a field."""
+
+    not_nullable = frozenset({"first_name", "last_name", "access", "rating", "do_not_call"})
 
     first_name: Optional[str] = Field(None, min_length=1, max_length=64)
     last_name: Optional[str] = Field(None, min_length=1, max_length=64)
@@ -121,8 +135,8 @@ class LeadUpdate(BaseModel):
     status: Optional[LEAD_STATUS_VALUES] = None  # type: ignore[valid-type]
     source: Optional[LEAD_SOURCE_VALUES] = None  # type: ignore[valid-type]
     referred_by: Optional[str] = Field(None, max_length=64)
-    email: Optional[EmailStr] = None
-    alt_email: Optional[EmailStr] = None
+    email: Optional[Email] = None
+    alt_email: Optional[Email] = None
     phone: Optional[str] = Field(None, max_length=32)
     mobile: Optional[str] = Field(None, max_length=32)
     blog: Optional[str] = Field(None, max_length=128)
@@ -149,26 +163,29 @@ class LeadConvertAccount(BaseModel):
     Can link to an existing account (by id) or create a new one.
     """
     id: Optional[int] = Field(None, description="Existing account ID to link to")
-    name: Optional[str] = Field(None, max_length=64, description="New account name")
+    name: Optional[str] = Field(None, min_length=1, max_length=64, description="New account name")
     access: Literal["Public", "Private", "Shared"] = "Public"
 
-    @field_validator("name", mode="before")
-    @classmethod
-    def name_or_id_required(cls, v, info):
-        """Either id or name must be provided (not both blank)."""
-        return v
+    @model_validator(mode="after")
+    def id_or_name_required(self) -> "LeadConvertAccount":
+        """Exactly one of id (link) or name (create) must be given."""
+        if (self.id is None) == (self.name is None):
+            raise ValueError("Give either an existing account id or a new account name")
+        return self
 
 
 class LeadConvertOpportunity(BaseModel):
     """
     Rails: params[:opportunity] in convert action.
     Creates a new Opportunity linked to the contact + account.
+    Validated like any other opportunity: the first version took stage and
+    closes_on as free text, so a bad date crashed the request.
     """
     name: str = Field(..., min_length=1, max_length=64)
-    stage: Optional[str] = Field(default="prospecting", max_length=32)
-    amount: Optional[float] = Field(None, ge=0)
-    probability: Optional[int] = Field(None, ge=0, le=100)
-    closes_on: Optional[str] = None
+    stage: Optional[OPPORTUNITY_STAGE_VALUES] = "prospecting"  # type: ignore[valid-type]
+    amount: Optional[Money] = None
+    probability: Optional[Annotated[int, Field(ge=0, le=100)]] = None
+    closes_on: Optional[date] = None
 
 
 class LeadConvert(BaseModel):
@@ -251,6 +268,7 @@ class LeadResponse(BaseModel):
 
     # Relationships
     contact: Optional[LeadContactSummary] = None
+    business_address: Optional[AddressResponse] = None
 
     def model_post_init(self, __context) -> None:
         """Rails: def full_name; '#{first_name} #{last_name}'.strip; end"""

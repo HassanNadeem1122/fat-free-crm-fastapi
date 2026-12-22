@@ -55,14 +55,21 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    user_id = int(payload.get("sub", 0))
+    try:
+        user_id = int(payload["sub"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     # Rails: Devise checks user is still active on each request
     result = await db.execute(
         select(User).where(
             User.id == user_id,
-            User.active == True,
-            User.deleted_at == None,
+            User.active.is_(True),
+            User.deleted_at.is_(None),
         )
     )
     user = result.scalar_one_or_none()
@@ -80,7 +87,12 @@ async def get_current_user(
 async def get_admin_user(
     current_user: UserContext = Depends(get_current_user),
 ) -> UserContext:
-    """Rails: before_action :require_admin"""
+    """
+    Rails: before_action :require_admin
+
+    No route uses this yet: the admin area of Fat Free CRM (users, groups,
+    settings) is outside the four modules that were ported.
+    """
     if not current_user.is_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

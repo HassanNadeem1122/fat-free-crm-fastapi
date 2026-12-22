@@ -4,25 +4,26 @@
 # Rails source: app/controllers/entities/opportunities_controller.rb
 #
 # Rails → FastAPI endpoint mapping:
-#   GET    /opportunities              → index  (paginated + stage/state filter)
-#   GET    /opportunities/dashboard    → visible_on_dashboard scope
-#   GET    /opportunities/:id          → show
-#   POST   /opportunities              → create (with :related param for contact/account)
-#   PATCH  /opportunities/:id          → update
-#   DELETE /opportunities/:id          → destroy (soft-delete)
-#   PUT    /opportunities/:id/restore  → restore
+#   GET    /opportunities                 → index  (paginated + stage/state filter)
+#   GET    /opportunities/dashboard       → visible_on_dashboard scope
+#   GET    /opportunities/settings/stages → stage list for dropdowns
+#   GET    /opportunities/:id             → show
+#   POST   /opportunities                 → create (with account/contact links)
+#   PATCH  /opportunities/:id             → update
+#   DELETE /opportunities/:id             → destroy (soft-delete)
+#   PUT    /opportunities/:id/restore     → restore
 #
 # Rails patterns preserved:
-#   before_action :load_settings       → stage options available via /settings/stages
-#   before_action :set_params          → filter params from session/request
-#   before_action :get_data_for_sidebar → sidebar data
+#   before_action :load_settings       → GET /opportunities/settings/stages
 #   scope :state (stage IN or NULL)    → state= param
 #   scope :won / :lost / :pipeline     → stage= filter shortcuts
 #   scope :visible_on_dashboard        → dashboard endpoint
 #   scope :weighted_sort               → weighted_amount in response
 #   scope :text_search (name LIKE|id=) → q= param, numeric ID match
-#   params[:related] = 'contact_X'    → contact_id param
-#   @account = Account.new / related.account → account linking
+#   params[:related] = 'contact_X'    → contact_id / account_id in the body
+#
+# Not ported: the stage-change notification email
+# (OpportunityObserver#before_update), comments, the activity timeline.
 # ---------------------------------------------------------------------------
 
 import math
@@ -30,7 +31,7 @@ from decimal import Decimal
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
@@ -44,11 +45,27 @@ from schemas.opportunity import (
     OpportunityResponse,
     OpportunityUpdate,
 )
+from .common import (
+    DEFAULT_PER_PAGE,
+    MAX_PER_PAGE,
+    count_rows,
+    ensure_users_exist,
+    get_deleted_or_404,
+    get_visible_or_404,
+    link_opportunity_contact,
+    linked_account_ids,
+    live_and_visible,
+    load_options,
+    recount_accounts,
+    require_visible,
+    set_opportunity_account,
+)
 from .dependencies import get_current_user, UserContext
 
 router = APIRouter(prefix="/opportunities", tags=["opportunities"])
 
-DEFAULT_PER_PAGE = 20
+# The dashboard is a widget, not a report: it shows the next few deals.
+DASHBOARD_LIMIT = 50
 
 
 # ---------------------------------------------------------------------------
@@ -62,28 +79,52 @@ async def get_dashboard(
 ):
     """
     Rails: @opportunities = Opportunity.visible_on_dashboard(current_user)
-    Returns pipeline opportunities for the current user's dashboard.
-    Also computes total pipeline value and weighted pipeline value.
+    Pipeline opportunities the current user created or is assigned to.
+
+    The two totals cover the user's whole pipeline and are summed by the
+    database. The `pipeline` list is capped at the first 50 by close date.
+    (The first version loaded every row and added them up in Python.)
     """
-    stmt = Opportunity.scope_visible_on_dashboard(current_user.user_id)
-    result = await db.execute(stmt)
-    all_opps = result.scalars().unique().all()
+    mine = Opportunity.scope_visible_on_dashboard(current_user.user_id)
 
-    pipeline = [o for o in all_opps if o.is_pipeline]
-    responses = [OpportunityResponse.model_validate(o) for o in pipeline]
+    weighted = Opportunity.amount * Opportunity.probability / 100
+    totals = (
+        await db.execute(
+            select(
+                func.coalesce(func.sum(Opportunity.amount), 0),
+                func.coalesce(func.sum(weighted), 0),
+            ).where(mine.whereclause)
+        )
+    ).one()
 
-    total_pipeline = sum(
-        (o.amount or Decimal(0)) for o in pipeline
+    stmt = (
+        mine.order_by(Opportunity.closes_on.is_(None), Opportunity.closes_on, Opportunity.id)
+        .limit(DASHBOARD_LIMIT)
+        .options(*load_options(Opportunity, current_user.user_id))
     )
-    total_weighted = sum(
-        (o.weighted_amount or Decimal(0)) for o in pipeline
-    )
+    pipeline = (await db.execute(stmt)).scalars().all()
 
     return OpportunityDashboard(
-        pipeline=responses,
-        total_pipeline_value=total_pipeline,
-        total_weighted_value=total_weighted,
+        pipeline=[OpportunityResponse.model_validate(o) for o in pipeline],
+        total_pipeline_value=_money(totals[0]),
+        total_weighted_value=_money(totals[1]),
     )
+
+
+# ---------------------------------------------------------------------------
+# GET /opportunities/settings/stages (helper for UI dropdowns)
+# Rails: before_action :load_settings → @stage = Setting.unroll(:opportunity_stage)
+# Declared before /{opportunity_id} so "settings" is never read as an id.
+# ---------------------------------------------------------------------------
+@router.get("/settings/stages")
+async def get_opportunity_stages(
+    current_user: UserContext = Depends(get_current_user),
+):
+    """
+    Rails: before_action :load_settings in OpportunitiesController.
+    Returns available stage values for dropdowns.
+    """
+    return {"stages": [s.value for s in OpportunityStage]}
 
 
 # ---------------------------------------------------------------------------
@@ -93,7 +134,7 @@ async def get_dashboard(
 @router.get("", response_model=OpportunityList)
 async def list_opportunities(
     page: int = Query(default=1, ge=1),
-    per_page: int = Query(default=DEFAULT_PER_PAGE, ge=1, le=100),
+    per_page: int = Query(default=DEFAULT_PER_PAGE, ge=1, le=MAX_PER_PAGE),
     q: Optional[str] = Query(default=None, description="Text search (name or numeric ID)"),
     # Rails: scope :state → stage filters; 'other' = NULL stage
     state: Optional[List[str]] = Query(
@@ -102,6 +143,7 @@ async def list_opportunities(
     ),
     stage: Optional[str] = Query(
         default=None,
+        pattern="^(won|lost|pipeline)$",
         description="Shortcut: won | lost | pipeline (Rails: scope :won/:lost/:pipeline)"
     ),
     assigned_to: Optional[int] = Query(default=None),
@@ -114,62 +156,75 @@ async def list_opportunities(
     """
     Rails: OpportunitiesController#index
     Rails: @opportunities = get_opportunities(page: page_param, per_page: per_page_param)
-    Supports all Rails scopes: :state, :won, :lost, :pipeline, :text_search.
+    Supports the Rails scopes :state, :won, :lost, :pipeline, :text_search.
+
+    Every filter narrows the same query. (The first version rebuilt the
+    query for `state` and again for `stage`, so `q` was dropped whenever
+    either was used.)
     """
-    stmt = Opportunity.scope_active()
+    stmt = select(Opportunity).where(live_and_visible(Opportunity, current_user.user_id))
 
     # Rails: scope :text_search (LIKE name OR id=N)
     if q:
-        stmt = Opportunity.scope_text_search(q)
+        stmt = stmt.where(Opportunity.text_search_clause(q))
 
     # Rails: scope :state (stage IN or NULL)
     if state:
         include_null = "other" in state
         stage_filters = [s for s in state if s != "other"]
-        if stage_filters or include_null:
-            stmt = Opportunity.scope_state(stage_filters, include_null=include_null)
+        stmt = stmt.where(Opportunity.state_clause(stage_filters, include_null=include_null))
 
-    # Rails: shortcut scopes — applied on top of base
+    # Rails: shortcut scopes
     if stage == "won":
-        stmt = Opportunity.scope_won()
+        stmt = stmt.where(Opportunity.stage == OpportunityStage.WON)
     elif stage == "lost":
-        stmt = Opportunity.scope_lost()
+        stmt = stmt.where(Opportunity.stage == OpportunityStage.LOST)
     elif stage == "pipeline":
-        stmt = Opportunity.scope_pipeline()
+        stmt = stmt.where(Opportunity.pipeline_clause())
 
     if assigned_to:
         stmt = stmt.where(Opportunity.assigned_to == assigned_to)
     if created_by:
         stmt = stmt.where(Opportunity.user_id == created_by)
 
-    # Filter by account (via join table)
+    # Opportunities of one account, only if the caller may see that account.
     if account_id:
-        stmt = stmt.join(
-            AccountOpportunity,
-            (AccountOpportunity.opportunity_id == Opportunity.id)
-            & AccountOpportunity.deleted_at.is_(None),
-        ).where(AccountOpportunity.account_id == account_id)
+        stmt = stmt.where(
+            Opportunity.id.in_(
+                select(AccountOpportunity.opportunity_id)
+                .join(Account, Account.id == AccountOpportunity.account_id)
+                .where(
+                    AccountOpportunity.account_id == account_id,
+                    AccountOpportunity.deleted_at.is_(None),
+                    live_and_visible(Account, current_user.user_id),
+                )
+            )
+        )
 
-    # Filter by contact (via join table)
+    # Opportunities of one contact, only if the caller may see that contact.
     if contact_id:
-        stmt = stmt.join(
-            ContactOpportunity,
-            (ContactOpportunity.opportunity_id == Opportunity.id)
-            & ContactOpportunity.deleted_at.is_(None),
-        ).where(ContactOpportunity.contact_id == contact_id)
+        stmt = stmt.where(
+            Opportunity.id.in_(
+                select(ContactOpportunity.opportunity_id)
+                .join(Contact, Contact.id == ContactOpportunity.contact_id)
+                .where(
+                    ContactOpportunity.contact_id == contact_id,
+                    ContactOpportunity.deleted_at.is_(None),
+                    live_and_visible(Contact, current_user.user_id),
+                )
+            )
+        )
 
-    stmt = _apply_visibility_scope(stmt, current_user.user_id)
-
-    # Count
-    count_stmt = select(func.count()).select_from(stmt.subquery())
-    total = (await db.execute(count_stmt)).scalar_one()
+    total = await count_rows(db, stmt)
 
     # Paginate (Rails: order by id DESC by default for opportunities)
-    offset = (page - 1) * per_page
-    stmt = stmt.order_by(Opportunity.id.desc()).offset(offset).limit(per_page)
-
-    result = await db.execute(stmt)
-    opportunities = result.scalars().unique().all()
+    stmt = (
+        stmt.order_by(Opportunity.id.desc())
+        .offset((page - 1) * per_page)
+        .limit(per_page)
+        .options(*load_options(Opportunity, current_user.user_id))
+    )
+    opportunities = (await db.execute(stmt)).scalars().all()
 
     return OpportunityList(
         items=[OpportunityResponse.model_validate(o) for o in opportunities],
@@ -190,11 +245,8 @@ async def get_opportunity(
     db: AsyncSession = Depends(get_db),
     current_user: UserContext = Depends(get_current_user),
 ):
-    """
-    Rails: OpportunitiesController#show
-    Rails: @comment = Comment.new; @timeline = timeline(@opportunity)
-    """
-    opp = await _get_opportunity_or_404(opportunity_id, db, current_user)
+    """Rails: OpportunitiesController#show"""
+    opp = await get_visible_or_404(db, Opportunity, opportunity_id, current_user)
     return OpportunityResponse.model_validate(opp)
 
 
@@ -207,8 +259,6 @@ async def get_opportunity(
 )
 async def create_opportunity(
     payload: OpportunityCreate,
-    # Rails: params[:related] = 'contact_X' / 'account_X'
-    # We expose as explicit query params for API clarity
     db: AsyncSession = Depends(get_db),
     current_user: UserContext = Depends(get_current_user),
 ):
@@ -219,50 +269,39 @@ async def create_opportunity(
       stage: Opportunity.default_stage,
       access: Setting.default_access
     }
-    Rails: params[:related] → pre-links to a contact or account.
+    Rails: params[:related] → pre-links to a contact or account. Here the
+    links are the body fields account_id and contact_id.
 
     Handles:
       - Auto-sets user_id from JWT
-      - Sets default stage if not provided
+      - Default stage "prospecting" when stage is left out (schema default)
       - Links to account via AccountOpportunity join
       - Links to contact via ContactOpportunity join
-      - Updates account.opportunities_count counter cache
+      - Recounts account.opportunities_count
+
+    The account, contact and assignee are checked before anything is written.
     """
-    account_id = payload.account_id
-    contact_id = payload.contact_id
+    await ensure_users_exist(db, assigned_to=payload.assigned_to)
+    if payload.account_id is not None:
+        await require_visible(db, Account, payload.account_id, current_user)
+    if payload.contact_id is not None:
+        await require_visible(db, Contact, payload.contact_id, current_user)
 
-    data = payload.model_dump(
-        exclude={"user_id", "account_id", "contact_id"}
-    )
-    # Rails: default_stage = Setting.opportunity_stage.first
-    if not data.get("stage"):
-        data["stage"] = OpportunityStage.PROSPECTING
-
+    data = payload.model_dump(exclude={"account_id", "contact_id"})
     opportunity = Opportunity(**data, user_id=current_user.user_id)
     db.add(opportunity)
     await db.flush()
 
-    # Rails: has_one :account_opportunity → create join on save
-    if account_id:
-        ao_join = AccountOpportunity(
-            account_id=account_id, opportunity_id=opportunity.id
-        )
-        db.add(ao_join)
-        # Rails: counter_cache on account.opportunities_count
-        acct = await db.execute(select(Account).where(Account.id == account_id))
-        acct = acct.scalar_one_or_none()
-        if acct:
-            acct.opportunities_count = (acct.opportunities_count or 0) + 1
+    # Rails: has_one :account_opportunity → create join on save (+ counter_cache)
+    if payload.account_id is not None:
+        await set_opportunity_account(db, opportunity.id, payload.account_id)
 
     # Rails: params[:related] = 'contact_ID' → links contact
-    if contact_id:
-        co_join = ContactOpportunity(
-            contact_id=contact_id, opportunity_id=opportunity.id
-        )
-        db.add(co_join)
+    if payload.contact_id is not None:
+        await link_opportunity_contact(db, opportunity.id, payload.contact_id)
 
     await db.commit()
-    await db.refresh(opportunity)
+    opportunity = await get_visible_or_404(db, Opportunity, opportunity.id, current_user)
     return OpportunityResponse.model_validate(opportunity)
 
 
@@ -279,30 +318,45 @@ async def update_opportunity(
 ):
     """
     Rails: OpportunitiesController#update
-    Rails: OpportunityObserver#before_update — stage change triggers notification.
-    The SQLAlchemy event hook handles this (models/opportunity.py).
-    """
-    opp = await _get_opportunity_or_404(opportunity_id, db, current_user)
 
-    new_account_id = payload.account_id
-    new_contact_id = payload.contact_id
+    Rails also emails subscribers when the stage changes
+    (OpportunityObserver#before_update). That notification is not ported.
+    """
+    opp = await get_visible_or_404(db, Opportunity, opportunity_id, current_user)
+
+    sent = payload.model_fields_set
     update_data = payload.model_dump(
-        exclude_none=True, exclude={"account_id", "contact_id"}
+        exclude_unset=True, exclude={"account_id", "contact_id"}
     )
+
+    await ensure_users_exist(db, assigned_to=update_data.get("assigned_to"))
+    if "account_id" in sent and payload.account_id is not None:
+        await require_visible(db, Account, payload.account_id, current_user)
+    if payload.contact_id is not None:
+        await require_visible(db, Contact, payload.contact_id, current_user)
 
     for field, value in update_data.items():
         setattr(opp, field, value)
 
-    # Handle account change (update join table)
-    if new_account_id is not None:
-        await _update_opportunity_account(opp.id, new_account_id, db)
+    # Rails: validate { errors.add(:discount, ...) if discount > amount }
+    # Checked on the record as it will be saved. Checking only the request
+    # body let `{"discount": 600}` through against a stored amount of 500.
+    if opp.discount is not None and opp.amount is not None and opp.discount > opp.amount:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"errors": {"discount": ["cannot exceed the opportunity amount"]}},
+        )
 
-    # Handle contact link change
-    if new_contact_id is not None:
-        await _link_opportunity_contact(opp.id, new_contact_id, db)
+    # Rails: opportunity.account = account. null removes it from its account.
+    if "account_id" in sent:
+        await set_opportunity_account(db, opp.id, payload.account_id)
+
+    # Rails: opportunity.contacts << contact
+    if payload.contact_id is not None:
+        await link_opportunity_contact(db, opp.id, payload.contact_id)
 
     await db.commit()
-    await db.refresh(opp)
+    opp = await get_visible_or_404(db, Opportunity, opportunity_id, current_user)
     return OpportunityResponse.model_validate(opp)
 
 
@@ -318,22 +372,12 @@ async def delete_opportunity(
 ):
     """
     Rails: OpportunitiesController#destroy (acts_as_paranoid → deleted_at).
-    Rails: dependent: :destroy on account_opportunity and contact_opportunities
-           handled via cascade delete in the join tables.
-    Also updates account.opportunities_count.
+    The account link is kept so that a restore puts the opportunity back;
+    the account's opportunities_count is recounted.
     """
-    opp = await _get_opportunity_or_404(opportunity_id, db, current_user)
-
-    # Decrement account counter_cache before soft-delete
-    if opp.account_opportunity and opp.account_opportunity.account_id:
-        acct = await db.execute(
-            select(Account).where(Account.id == opp.account_opportunity.account_id)
-        )
-        acct = acct.scalar_one_or_none()
-        if acct and acct.opportunities_count > 0:
-            acct.opportunities_count -= 1
-
+    opp = await get_visible_or_404(db, Opportunity, opportunity_id, current_user)
     opp.soft_delete()
+    await recount_accounts(db, await linked_account_ids(db, opp))
     await db.commit()
 
 
@@ -347,116 +391,18 @@ async def restore_opportunity(
     current_user: UserContext = Depends(get_current_user),
 ):
     """Rails: opportunity.restore! (acts_as_paranoid)"""
-    result = await db.execute(
-        select(Opportunity).where(Opportunity.id == opportunity_id)
-    )
-    opp = result.scalar_one_or_none()
-    if not opp:
-        raise HTTPException(status_code=404, detail="Opportunity not found")
+    opp = await get_deleted_or_404(db, Opportunity, opportunity_id, current_user)
     opp.restore()
+    await recount_accounts(db, await linked_account_ids(db, opp))
     await db.commit()
-    await db.refresh(opp)
+    opp = await get_visible_or_404(db, Opportunity, opportunity_id, current_user)
     return OpportunityResponse.model_validate(opp)
-
-
-# ---------------------------------------------------------------------------
-# GET /settings/stages (helper for UI dropdowns)
-# Rails: before_action :load_settings → @stage = Setting.unroll(:opportunity_stage)
-# ---------------------------------------------------------------------------
-@router.get("/settings/stages")
-async def get_opportunity_stages():
-    """
-    Rails: before_action :load_settings in OpportunitiesController.
-    Returns available stage values for dropdowns.
-    """
-    return {"stages": [s.value for s in OpportunityStage]}
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _apply_visibility_scope(stmt, user_id: int):
-    """Rails: EntitiesController visibility scoping."""
-    return stmt.where(
-        or_(
-            Opportunity.access == "Public",
-            Opportunity.user_id == user_id,
-            Opportunity.assigned_to == user_id,
-        )
-    )
-
-
-async def _get_opportunity_or_404(
-    opportunity_id: int, db: AsyncSession, current_user: UserContext
-) -> Opportunity:
-    """Rails: @opportunity = Opportunity.my(current_user).find(params[:id])"""
-    stmt = (
-        Opportunity.scope_active()
-        .where(Opportunity.id == opportunity_id)
-    )
-    stmt = _apply_visibility_scope(stmt, current_user.user_id)
-    result = await db.execute(stmt)
-    opp = result.scalar_one_or_none()
-    if not opp:
-        raise HTTPException(status_code=404, detail="Opportunity not found")
-    return opp
-
-
-async def _update_opportunity_account(
-    opportunity_id: int, new_account_id: int, db: AsyncSession
-):
-    """
-    Rails: opportunity.account = account
-    Replace the AccountOpportunity join record.
-    """
-    from datetime import datetime
-
-    old_result = await db.execute(
-        select(AccountOpportunity).where(
-            AccountOpportunity.opportunity_id == opportunity_id,
-            AccountOpportunity.deleted_at.is_(None),
-        )
-    )
-    old_join = old_result.scalar_one_or_none()
-
-    if old_join:
-        if old_join.account_id == new_account_id:
-            return
-        old_join.deleted_at = datetime.utcnow()
-        # Decrement old account
-        old_acct = await db.execute(select(Account).where(Account.id == old_join.account_id))
-        old_acct = old_acct.scalar_one_or_none()
-        if old_acct and old_acct.opportunities_count > 0:
-            old_acct.opportunities_count -= 1
-
-    new_join = AccountOpportunity(
-        account_id=new_account_id, opportunity_id=opportunity_id
-    )
-    db.add(new_join)
-
-    # Increment new account
-    new_acct = await db.execute(select(Account).where(Account.id == new_account_id))
-    new_acct = new_acct.scalar_one_or_none()
-    if new_acct:
-        new_acct.opportunities_count = (new_acct.opportunities_count or 0) + 1
-
-
-async def _link_opportunity_contact(
-    opportunity_id: int, contact_id: int, db: AsyncSession
-):
-    """Rails: opportunity.contacts << contact (shovel operator)"""
-    existing = await db.execute(
-        select(ContactOpportunity).where(
-            ContactOpportunity.opportunity_id == opportunity_id,
-            ContactOpportunity.contact_id == contact_id,
-            ContactOpportunity.deleted_at.is_(None),
-        )
-    )
-    if existing.scalar_one_or_none():
-        return  # Already linked
-
-    new_join = ContactOpportunity(
-        contact_id=contact_id, opportunity_id=opportunity_id
-    )
-    db.add(new_join)
+def _money(value) -> Decimal:
+    """Database sums come back as Decimal, int or float depending on the driver."""
+    return Decimal(str(value)).quantize(Decimal("0.01"))

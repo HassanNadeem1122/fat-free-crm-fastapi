@@ -5,7 +5,7 @@
 # Rails → SQLAlchemy pattern map:
 #   devise :database_authenticatable    → bcrypt password hashing (passlib)
 #   validates :email, uniqueness: true  → UniqueConstraint on email column
-#   before_save :downcase_email         → SQLAlchemy event listener
+#   before_save :downcase_email         → routers/auth.py lower-cases on write and lookup
 #   attr_accessor :remember_token       → JWT replaces remember tokens
 # ---------------------------------------------------------------------------
 
@@ -33,7 +33,6 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
 
-    # Rails: Devise :trackable
     first_name: Mapped[Optional[str]] = mapped_column(String(64))
     last_name: Mapped[Optional[str]] = mapped_column(String(64))
 

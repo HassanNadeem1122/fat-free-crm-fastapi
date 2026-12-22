@@ -14,12 +14,11 @@ import bcrypt
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
 from auth import create_access_token
-from database import Base, get_db
+from database import Base, enable_sqlite_foreign_keys, get_db
 from main import app
 
 # ---------------------------------------------------------------------------
@@ -57,19 +56,10 @@ async def test_engine():
 
     # PostgreSQL always enforces foreign keys; make SQLite do the same so a
     # dangling reference fails in tests the way it would in production.
-    @event.listens_for(engine.sync_engine, "connect")
-    def _enable_foreign_keys(dbapi_connection, _record):
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
+    enable_sqlite_foreign_keys(engine)
 
     async with engine.begin() as conn:
-        # Import all models to register with Base
-        from models.account import Account, AccountContact, AccountOpportunity  # noqa
-        from models.contact import Contact, ContactOpportunity  # noqa
-        from models.lead import Lead  # noqa
-        from models.opportunity import Opportunity  # noqa
-        from models.user import User  # noqa
+        # `main` imports the models package, so every table is registered.
         await conn.run_sync(Base.metadata.create_all)
 
     yield engine

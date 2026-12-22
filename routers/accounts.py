@@ -12,7 +12,6 @@
 #   PUT    /accounts/:id/restore → restore (acts_as_paranoid)
 #
 # Rails patterns preserved:
-#   before_action :get_data_for_sidebar → sidebar data returned in list
 #   before_action :require_user         → JWT auth dependency
 #   respond_with(@account)              → FastAPI response model
 #   save_with_permissions               → access field + user_id set from JWT
@@ -21,34 +20,41 @@
 #   ransack search                      → q= text search param
 #   scope :text_search                  → Account.scope_text_search()
 #   scope :created_by / :assigned_to   → filter query params
-#   counter_cache for contacts/opps    → maintained on association creation
+#   counter_cache for contacts/opps    → recounted whenever a link changes
 # ---------------------------------------------------------------------------
 
 import math
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
-from models.account import Account, AccountContact, AccountOpportunity
+from models.account import Account, AccountContact
 from models.contact import Contact
-from models.opportunity import Opportunity
 from schemas.account import (
     AccountCreate,
     AccountList,
     AccountResponse,
     AccountUpdate,
 )
+from .common import (
+    DEFAULT_PER_PAGE,
+    MAX_PER_PAGE,
+    count_rows,
+    ensure_users_exist,
+    get_deleted_or_404,
+    get_visible_or_404,
+    live_and_visible,
+    load_options,
+    recount_accounts,
+    require_visible,
+    set_contact_account,
+)
 from .dependencies import get_current_user, UserContext
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
-
-# ---------------------------------------------------------------------------
-# Rails: DEFAULT_PER_PAGE = 20 (set in application_controller.rb)
-# ---------------------------------------------------------------------------
-DEFAULT_PER_PAGE = 20
 
 
 # ---------------------------------------------------------------------------
@@ -58,8 +64,8 @@ DEFAULT_PER_PAGE = 20
 @router.get("", response_model=AccountList)
 async def list_accounts(
     page: int = Query(default=1, ge=1, description="Page number (Rails: page_param)"),
-    per_page: int = Query(default=DEFAULT_PER_PAGE, ge=1, le=100, description="Per page"),
-    q: Optional[str] = Query(default=None, description="Text search (Rails: ransack)"),
+    per_page: int = Query(default=DEFAULT_PER_PAGE, ge=1, le=MAX_PER_PAGE, description="Per page"),
+    q: Optional[str] = Query(default=None, description="Text search on name (Rails: ransack)"),
     category: Optional[str] = Query(default=None, description="Filter by category"),
     assigned_to: Optional[int] = Query(default=None, description="Filter by assignee"),
     created_by: Optional[int] = Query(default=None, description="Filter by creator"),
@@ -75,13 +81,16 @@ async def list_accounts(
       - current_user visibility scoping
       - text search
       - pagination via Kaminari
+
+    Every filter narrows the same query, so they combine.
     """
-    # Base query: exclude soft-deleted
-    stmt = Account.scope_active()
+    # Rails: visibility scoping — "Public" OR owned/assigned to current_user,
+    # and acts_as_paranoid's default scope (not soft-deleted).
+    stmt = select(Account).where(live_and_visible(Account, current_user.user_id))
 
     # Rails: scope :text_search (ransack-powered)
     if q:
-        stmt = Account.scope_text_search(q)
+        stmt = stmt.where(Account.text_search_clause(q))
 
     # Rails: scope :created_by
     if created_by:
@@ -95,19 +104,18 @@ async def list_accounts(
     if category:
         stmt = stmt.where(Account.category == category)
 
-    # Rails: visibility scoping — "Public" OR owned/assigned to current_user
-    stmt = _apply_visibility_scope(stmt, current_user.user_id)
-
     # Count total for pagination (Rails: @accounts.total_count)
-    count_stmt = select(func.count()).select_from(stmt.subquery())
-    total = (await db.execute(count_stmt)).scalar_one()
+    total = await count_rows(db, stmt)
 
-    # Paginate (Rails: .page(n).per(m))
-    offset = (page - 1) * per_page
-    stmt = stmt.order_by(Account.name).offset(offset).limit(per_page)
-
-    result = await db.execute(stmt)
-    accounts = result.scalars().unique().all()
+    # Paginate (Rails: .page(n).per(m)). The id tiebreaker keeps rows with the
+    # same name in a fixed order, so a row cannot repeat or vanish across pages.
+    stmt = (
+        stmt.order_by(Account.name, Account.id)
+        .offset((page - 1) * per_page)
+        .limit(per_page)
+        .options(*load_options(Account, current_user.user_id))
+    )
+    accounts = (await db.execute(stmt)).scalars().all()
 
     return AccountList(
         items=[AccountResponse.model_validate(a) for a in accounts],
@@ -130,9 +138,10 @@ async def get_account(
 ):
     """
     Rails: AccountsController#show
-    Rails: respond_with(@account) — returns full account with associations.
+    Rails: respond_with(@account) — returns the account with the contacts and
+    opportunities the current user is allowed to see.
     """
-    account = await _get_account_or_404(account_id, db, current_user)
+    account = await get_visible_or_404(db, Account, account_id, current_user)
     return AccountResponse.model_validate(account)
 
 
@@ -150,17 +159,15 @@ async def create_account(
     Rails: AccountsController#create
     Rails: @account.save_with_permissions(params.permit!) sets access + user_id.
     """
+    await ensure_users_exist(db, assigned_to=payload.assigned_to)
+
     # Rails: @account.attributes = { user: current_user, access: Setting.default_access }
-    data = payload.model_dump(exclude={"user_id"})
-    account = Account(**data, user_id=current_user.user_id)
-
+    account = Account(**payload.model_dump(), user_id=current_user.user_id)
     db.add(account)
-    await db.flush()  # Get ID before commit
 
-    # Rails: after_create :subscribe_users
-    # The event hook handles this, but flush is needed first.
+    # Rails: after_create :subscribe_users runs in the after_insert event hook.
     await db.commit()
-    await db.refresh(account)
+    account = await get_visible_or_404(db, Account, account.id, current_user)
     return AccountResponse.model_validate(account)
 
 
@@ -179,15 +186,17 @@ async def update_account(
     Rails: AccountsController#update
     Rails: @account.update_with_permissions(params.permit!)
     """
-    account = await _get_account_or_404(account_id, db, current_user)
+    account = await get_visible_or_404(db, Account, account_id, current_user)
 
-    # Apply only provided (non-None) fields — PATCH semantics
-    update_data = payload.model_dump(exclude_none=True)
+    # PATCH semantics: only the fields that were sent. A field sent as null
+    # is cleared (see schemas/common.py:PatchModel).
+    update_data = payload.model_dump(exclude_unset=True)
+    await ensure_users_exist(db, assigned_to=update_data.get("assigned_to"))
     for field, value in update_data.items():
         setattr(account, field, value)
 
     await db.commit()
-    await db.refresh(account)
+    account = await get_visible_or_404(db, Account, account_id, current_user)
     return AccountResponse.model_validate(account)
 
 
@@ -204,9 +213,10 @@ async def delete_account(
     """
     Rails: AccountsController#destroy
     Rails acts_as_paranoid: sets deleted_at instead of hard-deleting.
-    Also updates contacts_count / opportunities_count.
+    Links to contacts and opportunities are kept, so restoring the account
+    brings them back.
     """
-    account = await _get_account_or_404(account_id, db, current_user)
+    account = await get_visible_or_404(db, Account, account_id, current_user)
     account.soft_delete()
     await db.commit()
 
@@ -223,19 +233,13 @@ async def restore_account(
 ):
     """
     Rails: account.restore! (acts_as_paranoid)
-    Clears deleted_at to un-delete a soft-deleted account.
+    Clears deleted_at to un-delete a soft-deleted account. Only someone who
+    could see the account before it was deleted can restore it.
     """
-    # Include soft-deleted records for restore
-    stmt = select(Account).where(Account.id == account_id)
-    result = await db.execute(stmt)
-    account = result.scalar_one_or_none()
-
-    if not account:
-        raise HTTPException(status_code=404, detail="Account not found")
-
+    account = await get_deleted_or_404(db, Account, account_id, current_user)
     account.restore()
     await db.commit()
-    await db.refresh(account)
+    account = await get_visible_or_404(db, Account, account_id, current_user)
     return AccountResponse.model_validate(account)
 
 
@@ -251,37 +255,25 @@ async def link_contact(
     current_user: UserContext = Depends(get_current_user),
 ):
     """
-    Rails: has_many :contacts, through: :account_contacts
-    Links an existing Contact to an Account via the join table.
-    Rails: account.contacts << contact (shovel operator)
+    Rails: contact.account = account
+    Links an existing Contact to an Account. Both must be visible to the
+    caller. A contact belongs to one account (Rails: has_one :account), so
+    linking it here moves it out of any account it was in before.
     """
-    account = await _get_account_or_404(account_id, db, current_user)
+    await require_visible(db, Account, account_id, current_user)
+    await require_visible(db, Contact, contact_id, current_user)
 
-    # Verify contact exists
-    contact_result = await db.execute(
-        select(Contact).where(Contact.id == contact_id, Contact.deleted_at.is_(None))
-    )
-    contact = contact_result.scalar_one_or_none()
-    if not contact:
-        raise HTTPException(status_code=404, detail="Contact not found")
-
-    # Check if link already exists
     existing = await db.execute(
-        select(AccountContact).where(
+        select(AccountContact.id).where(
             AccountContact.account_id == account_id,
             AccountContact.contact_id == contact_id,
             AccountContact.deleted_at.is_(None),
         )
     )
-    if existing.scalar_one_or_none():
+    if existing.scalar_one_or_none() is not None:
         raise HTTPException(status_code=409, detail="Contact already linked to this account")
 
-    join_record = AccountContact(account_id=account_id, contact_id=contact_id)
-    db.add(join_record)
-
-    # Rails: counter_cache increments contacts_count
-    account.contacts_count = (account.contacts_count or 0) + 1
-
+    await set_contact_account(db, contact_id, account_id)
     await db.commit()
     return {"account_id": account_id, "contact_id": contact_id, "linked": True}
 
@@ -297,67 +289,27 @@ async def unlink_contact(
     db: AsyncSession = Depends(get_db),
     current_user: UserContext = Depends(get_current_user),
 ):
-    """Rails: account.contacts.delete(contact) — removes the AccountContact join."""
-    result = await db.execute(
-        select(AccountContact).where(
-            AccountContact.account_id == account_id,
-            AccountContact.contact_id == contact_id,
-            AccountContact.deleted_at.is_(None),
+    """
+    Rails: account.contacts.delete(contact) — removes the AccountContact join.
+
+    The first version had no access check here, and the removal itself never
+    ran: it built `db.delete(...)` without awaiting it, then lowered the
+    counter anyway.
+    """
+    await require_visible(db, Account, account_id, current_user)
+
+    link = (
+        await db.execute(
+            select(AccountContact).where(
+                AccountContact.account_id == account_id,
+                AccountContact.contact_id == contact_id,
+                AccountContact.deleted_at.is_(None),
+            )
         )
-    )
-    join_record = result.scalar_one_or_none()
-    if not join_record:
+    ).scalar_one_or_none()
+    if link is None:
         raise HTTPException(status_code=404, detail="Contact link not found")
 
-    join_record.soft_delete() if hasattr(join_record, "soft_delete") else db.delete(join_record)
-
-    # Rails: counter_cache decrements contacts_count
-    account_result = await db.execute(select(Account).where(Account.id == account_id))
-    account = account_result.scalar_one_or_none()
-    if account and account.contacts_count > 0:
-        account.contacts_count -= 1
-
+    await db.delete(link)
+    await recount_accounts(db, [account_id])
     await db.commit()
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _apply_visibility_scope(stmt, user_id: int):
-    """
-    Rails: EntitiesController#get_accounts applies visibility scoping:
-      - Public accounts visible to all
-      - Private accounts visible only to owner
-      - Shared accounts visible per group membership (simplified here)
-    """
-    from sqlalchemy import or_
-    return stmt.where(
-        or_(
-            Account.access == "Public",
-            Account.user_id == user_id,
-            Account.assigned_to == user_id,
-        )
-    )
-
-
-async def _get_account_or_404(
-    account_id: int, db: AsyncSession, current_user: UserContext
-) -> Account:
-    """
-    Rails: @account = Account.find(params[:id])
-    Raises 404 if not found or soft-deleted.
-    """
-    stmt = (
-        Account.scope_active()
-        .where(Account.id == account_id)
-    )
-    stmt = _apply_visibility_scope(stmt, current_user.user_id)
-    result = await db.execute(stmt)
-    account = result.scalar_one_or_none()
-
-    if not account:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Account not found"
-        )
-    return account

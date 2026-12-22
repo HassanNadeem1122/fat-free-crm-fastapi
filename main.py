@@ -6,32 +6,39 @@
 # Rails → FastAPI mapping:
 #   Rails.application.configure         → FastAPI() constructor
 #   config/routes.rb resources :contacts → router.include_router(contacts_router)
-#   config/initializers/devise.rb       → JWT config in dependencies.py
+#   config/initializers/devise.rb       → JWT config in auth.py
 #   before_action :authenticate_user!   → Depends(get_current_user) on routers
 #   config/middleware.rb                → FastAPI middleware stack
 #   Rack::Cors                         → CORSMiddleware
 #   ActionDispatch::RequestId          → X-Request-ID middleware
 #   Rails.logger                       → Python logging
-#   rescue_from ActiveRecord::NotFound → HTTPException 404 handler
-#   rescue_from CanCan::AccessDenied   → HTTPException 403 handler
-#   config.active_record.schema_format → Alembic migrations
+#   rescue_from ...                    → one HTTPException handler
+#   db/migrate                         → Alembic (migrations/)
 # ---------------------------------------------------------------------------
 
 import logging
+import os
+import re
 import time
+import uuid
 from contextlib import asynccontextmanager
+from typing import Optional
 
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from database import engine, Base
-from routers.accounts import router as accounts_router
-from routers.contacts import router as contacts_router
-from routers.leads import router as leads_router
-from routers.opportunities import router as opportunities_router
-from routers.auth import router as auth_router
+import models  # noqa: F401  (registers every table on Base.metadata)
+from database import DATABASE_URL, Base, engine, is_sqlite
+from routers import (
+    accounts_router,
+    auth_router,
+    contacts_router,
+    leads_router,
+    opportunities_router,
+)
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -48,27 +55,33 @@ logger = logging.getLogger("crm_fastapi")
 # Lifespan: startup + shutdown
 # Rails: config/initializers/ run at startup; after_initialize hooks
 # ---------------------------------------------------------------------------
+def should_create_tables(database_url: str, env: Optional[str]) -> bool:
+    """
+    Decide whether to create missing tables at startup.
+
+    AUTO_CREATE_TABLES=1 / 0 forces it either way. Left unset, tables are
+    created only for SQLite, which is the zero-setup development database.
+    PostgreSQL gets its schema from Alembic (`alembic upgrade head`), so a
+    production start never changes the schema as a side effect.
+    """
+    if env is not None and env.strip() != "":
+        return env.strip().lower() in {"1", "true", "yes", "on"}
+    return is_sqlite(database_url)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """
     Rails: config/initializers/* — runs code at application startup.
-    Creates all tables on startup (dev mode).
-    In production, use Alembic migrations: `alembic upgrade head`.
     """
     logger.info("CRM FastAPI starting up...")
 
-    # NOTE: In production, do NOT use create_all — use Alembic migrations.
-    # This is equivalent to Rails `rails db:schema:load` for dev convenience.
-    async with engine.begin() as conn:
-        # Import all models to ensure they're registered with Base.metadata
-        from models.account import Account, AccountContact, AccountOpportunity  # noqa
-        from models.contact import Contact, ContactOpportunity  # noqa
-        from models.lead import Lead  # noqa
-        from models.opportunity import Opportunity  # noqa
-        from models.user import User  # noqa
-        await conn.run_sync(Base.metadata.create_all)
+    if should_create_tables(DATABASE_URL, os.getenv("AUTO_CREATE_TABLES")):
+        # Rails: `rails db:schema:load`, for development convenience.
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        logger.info("Database tables verified/created.")
 
-    logger.info("Database tables verified/created.")
     yield
 
     # Shutdown
@@ -98,14 +111,27 @@ app = FastAPI(
 # ---------------------------------------------------------------------------
 # CORS Middleware
 # Rails: config/initializers/cors.rb (rack-cors gem)
+#
+# Browsers on other origins are refused unless the origin is listed in
+# CORS_ORIGINS (comma-separated). The first version allowed every origin
+# together with credentials, which makes the browser's same-origin rule
+# meaningless for this API. Login is a Bearer token in a header, not a
+# cookie, so credentials mode is not needed at all.
 # ---------------------------------------------------------------------------
+def parse_cors_origins(value: Optional[str]) -> list[str]:
+    """CORS_ORIGINS="https://a.example, https://b.example" → list of origins."""
+    if not value:
+        return []
+    return [origin.strip() for origin in value.split(",") if origin.strip()]
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],          # Lock down in production
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["X-Request-ID", "X-Total-Count", "X-Page", "X-Per-Page"],
+    allow_origins=parse_cors_origins(os.getenv("CORS_ORIGINS")),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+    expose_headers=["X-Request-ID"],
 )
 
 
@@ -113,14 +139,22 @@ app.add_middleware(
 # Request ID + timing middleware
 # Rails: ActionDispatch::RequestId + Lograge request timing
 # ---------------------------------------------------------------------------
+# Rails accepts a client request id only if it is short and plain
+# (ActionDispatch::RequestId strips everything but [\w\-@] and caps the
+# length at 255). Same idea: anything else is replaced, so a client cannot
+# write arbitrary text into the logs or the response header.
+_REQUEST_ID = re.compile(r"^[A-Za-z0-9_@.-]{1,128}$")
+
+
 @app.middleware("http")
 async def request_id_and_timing(request: Request, call_next):
     """
     Rails: ActionDispatch::RequestId — generates X-Request-ID header.
     Also logs request duration (Rails: Lograge log format).
     """
-    import uuid
-    request_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))
+    request_id = request.headers.get("X-Request-ID", "")
+    if not _REQUEST_ID.match(request_id):
+        request_id = str(uuid.uuid4())
     start = time.monotonic()
 
     response = await call_next(request)
@@ -128,9 +162,8 @@ async def request_id_and_timing(request: Request, call_next):
     duration_ms = (time.monotonic() - start) * 1000
     response.headers["X-Request-ID"] = request_id
     logger.info(
-        f"method={request.method} path={request.url.path} "
-        f"status={response.status_code} duration={duration_ms:.1f}ms "
-        f"request_id={request_id}"
+        "method=%s path=%s status=%s duration=%.1fms request_id=%s",
+        request.method, request.url.path, response.status_code, duration_ms, request_id,
     )
     return response
 
@@ -138,6 +171,14 @@ async def request_id_and_timing(request: Request, call_next):
 # ---------------------------------------------------------------------------
 # Exception Handlers
 # Rails: rescue_from in ApplicationController
+#
+# One shape for every error:
+#   {"error": "<message>"}                          any HTTP error
+#   {"error": "Validation failed", "errors": {...}}  422, per-field messages
+#
+# The first version registered blanket handlers for 404 and 403 that
+# replaced every message with a fixed string, and left the other statuses
+# in FastAPI's default {"detail": ...} shape, so clients had two formats.
 # ---------------------------------------------------------------------------
 
 @app.exception_handler(RequestValidationError)
@@ -145,10 +186,11 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     """
     Rails: rescue_from ActiveModel::ValidationError { render json: errors, status: :unprocessable_entity }
     Returns 422 with structured field errors matching Rails error format.
+    Rules that involve several fields are reported under "base", as in Rails.
     """
-    errors = {}
+    errors: dict[str, list[str]] = {}
     for error in exc.errors():
-        field = " → ".join(str(loc) for loc in error["loc"] if loc != "body")
+        field = " → ".join(str(loc) for loc in error["loc"] if loc != "body") or "base"
         errors.setdefault(field, []).append(error["msg"])
 
     return JSONResponse(
@@ -160,22 +202,17 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     )
 
 
-@app.exception_handler(404)
-async def not_found_handler(request: Request, exc):
-    """Rails: rescue_from ActiveRecord::RecordNotFound, with: :record_not_found"""
-    return JSONResponse(
-        status_code=status.HTTP_404_NOT_FOUND,
-        content={"error": "Record not found"},
-    )
-
-
-@app.exception_handler(403)
-async def forbidden_handler(request: Request, exc):
-    """Rails: rescue_from CanCan::AccessDenied { render status: :forbidden }"""
-    return JSONResponse(
-        status_code=status.HTTP_403_FORBIDDEN,
-        content={"error": "Access denied"},
-    )
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    """
+    Rails: rescue_from ActiveRecord::RecordNotFound, CanCan::AccessDenied, ...
+    Keeps the message the route raised, and any headers (WWW-Authenticate).
+    """
+    if isinstance(exc.detail, dict) and "errors" in exc.detail:
+        content = {"error": "Validation failed", "errors": exc.detail["errors"]}
+    else:
+        content = {"error": exc.detail}
+    return JSONResponse(status_code=exc.status_code, content=content, headers=exc.headers)
 
 
 # ---------------------------------------------------------------------------

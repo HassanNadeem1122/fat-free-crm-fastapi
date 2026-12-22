@@ -10,13 +10,18 @@
 #   has_many :contacts, through: acct_ct   → relationship via secondary table
 #   has_many :account_opportunities        → relationship("AccountOpportunity")
 #   has_many :opportunities, through: ao   → relationship via secondary table
-#   has_many :pipeline_opportunities       → filtered via SQLAlchemy query helper
-#   has_one :billing_address               → relationship with primaryjoin filter
-#   has_one :shipping_address              → relationship with primaryjoin filter
-#   serialize :subscribed_users            → JSON column (ARRAY would need PG extension)
+#   serialize :subscribed_users            → JSON text column
 #   scope :created_by                      → class method returning Select
 #   scope :assigned_to                     → class method returning Select
 #   scope :text_search                     → class method with ILIKE
+#
+# Not ported: has_many :pipeline_opportunities, billing_address and
+# shipping_address, tasks, emails, comments.
+#
+# Loading: every relationship is lazy="raise". Nothing is loaded unless a
+# query asks for it (routers/common.py:load_options), which keeps list
+# endpoints to a fixed number of queries and lets the same place filter
+# related records by who is asking.
 #   deleted_at (acts_as_paranoid)          → nullable DateTime; excluded in active scope
 #   counter_cache :contacts_count          → maintained by DB triggers / app logic
 #   counter_cache :opportunities_count     → maintained by DB triggers / app logic
@@ -31,7 +36,6 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, List, Optional
 
 from sqlalchemy import (
-    Boolean,
     DateTime,
     ForeignKey,
     Integer,
@@ -45,7 +49,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from database import Base, BigIntPK
+from database import LIKE_ESCAPE, Base, BigIntPK, like_contains, utcnow
 
 if TYPE_CHECKING:
     from .contact import Contact
@@ -132,8 +136,9 @@ class Account(Base):
     Notable Rails → Python conversions:
       - serialize :subscribed_users, type: Array → stored as JSON Text
       - counter_cache columns (contacts_count, opportunities_count) kept as
-        plain Integer columns; increment/decrement is handled in router logic
-        (Rails does this automatically via counter_cache: true on belongs_to)
+        plain Integer columns. They are recounted from the join tables
+        whenever a link changes (routers/common.py:recount_accounts), which
+        cannot drift the way hand-written +1/-1 updates did.
       - Wikidata enrichment fields (wikidata_id, lat/lng) preserved from schema
       - Social media fields (linkedin, facebook, twitter, etc.) preserved
     """
@@ -184,7 +189,7 @@ class Account(Base):
     # -------------------------------------------------------------------------
     # Counter caches
     # Rails: counter_cache maintained automatically by ActiveRecord.
-    # Python: We maintain these manually in router logic.
+    # Python: recounted in routers/common.py:recount_accounts.
     # -------------------------------------------------------------------------
     contacts_count: Mapped[int] = mapped_column(Integer, default=0)
     opportunities_count: Mapped[int] = mapped_column(Integer, default=0)
@@ -242,7 +247,7 @@ class Account(Base):
         "AccountContact",
         foreign_keys=[AccountContact.account_id],
         cascade="all, delete-orphan",
-        lazy="selectin",
+        lazy="raise",
     )
 
     # Rails: has_many :contacts, -> { distinct }, through: :account_contacts
@@ -251,8 +256,9 @@ class Account(Base):
         secondary="account_contacts",
         primaryjoin="and_(Account.id == AccountContact.account_id, AccountContact.deleted_at.is_(None))",
         secondaryjoin="Contact.id == AccountContact.contact_id",
+        order_by="Contact.id",
         viewonly=True,
-        lazy="selectin",
+        lazy="raise",
     )
 
     # Rails: has_many :account_opportunities, dependent: :destroy
@@ -260,7 +266,7 @@ class Account(Base):
         "AccountOpportunity",
         foreign_keys=[AccountOpportunity.account_id],
         cascade="all, delete-orphan",
-        lazy="selectin",
+        lazy="raise",
     )
 
     # Rails: has_many :opportunities, -> { order("id DESC").distinct }, through: :account_opportunities
@@ -271,7 +277,7 @@ class Account(Base):
         secondaryjoin="Opportunity.id == AccountOpportunity.opportunity_id",
         order_by="Opportunity.id.desc()",
         viewonly=True,
-        lazy="selectin",
+        lazy="raise",
     )
 
     # =========================================================================
@@ -309,7 +315,7 @@ class Account(Base):
         Rails: account.destroy (with acts_as_paranoid) sets deleted_at = Time.now.
         Call this instead of actually deleting the row.
         """
-        self.deleted_at = datetime.utcnow()
+        self.deleted_at = utcnow()
 
     def restore(self) -> None:
         """Rails: account.restore! clears deleted_at."""
@@ -339,26 +345,23 @@ class Account(Base):
         return cls.scope_active().where(cls.assigned_to == user_id)
 
     @classmethod
-    def scope_text_search(cls, query: str):
+    def text_search_clause(cls, query: str):
         """
         Rails: scope :text_search, lambda { |query| ransack(name_cont: query).result }
-        Converted to an ILIKE search on the name column.
+        Converted to an ILIKE search on the name column. Returned as a bare
+        condition so a router can combine it with other filters.
         """
-        return cls.scope_active().where(cls.name.ilike(f"%{query}%"))
+        return cls.name.ilike(like_contains(query), escape=LIKE_ESCAPE)
+
+    @classmethod
+    def scope_text_search(cls, query: str):
+        """Rails: Account.text_search(query)"""
+        return cls.scope_active().where(cls.text_search_clause(query))
 
     @classmethod
     def scope_by_category(cls, category: str):
         """Rails: where(category: category) — used in sidebar filter."""
         return cls.scope_active().where(cls.category == category)
-
-    @classmethod
-    def scope_pipeline(cls):
-        """
-        Rails: has_many :pipeline_opportunities → pipeline scope on Opportunity.
-        Returns accounts that have at least one pipeline opportunity.
-        Uses a subquery join — applied at router level.
-        """
-        return cls.scope_active()
 
     def __repr__(self) -> str:
         return f"<Account id={self.id} name={self.name!r}>"

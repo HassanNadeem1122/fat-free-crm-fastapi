@@ -20,9 +20,12 @@
 # ---------------------------------------------------------------------------
 
 from datetime import date, datetime
-from typing import Annotated, List, Literal, Optional
+from decimal import Decimal
+from typing import List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from .common import Email, PatchModel
 
 
 # ---------------------------------------------------------------------------
@@ -35,7 +38,8 @@ class AddressBase(BaseModel):
     Mirrors Rails Address polymorphic model fields.
     Used for nested accepts_nested_attributes_for conversions.
     """
-    address_type: str = Field(default="Business", description="Business | Billing | Shipping")
+    # Only business addresses are ported (Rails: has_one :business_address).
+    address_type: Literal["Business"] = "Business"
     street1: Optional[str] = Field(None, max_length=255)
     street2: Optional[str] = Field(None, max_length=255)
     city: Optional[str] = Field(None, max_length=64)
@@ -94,8 +98,8 @@ class ContactBase(BaseModel):
     department: Optional[str] = Field(None, max_length=64)
     source: Optional[str] = Field(None, max_length=32)
 
-    email: Optional[EmailStr] = None
-    alt_email: Optional[EmailStr] = None
+    email: Optional[Email] = None
+    alt_email: Optional[Email] = None
     phone: Optional[str] = Field(None, max_length=32)
     mobile: Optional[str] = Field(None, max_length=32)
     fax: Optional[str] = Field(None, max_length=32)
@@ -147,8 +151,10 @@ class ContactBase(BaseModel):
 # Create schema
 # ---------------------------------------------------------------------------
 class ContactCreate(ContactBase):
-    """Schema for POST /contacts."""
-    user_id: Optional[int] = Field(None, description="Owner user ID (set server-side)")
+    """
+    Schema for POST /contacts.
+    The owner (user_id) is taken from the login token, never from the body.
+    """
 
     # Rails: account_id for linking contact to account on creation
     account_id: Optional[int] = Field(
@@ -159,8 +165,14 @@ class ContactCreate(ContactBase):
 # ---------------------------------------------------------------------------
 # Update schema
 # ---------------------------------------------------------------------------
-class ContactUpdate(BaseModel):
-    """Schema for PATCH /contacts/{id}. All fields optional."""
+class ContactUpdate(PatchModel):
+    """
+    Schema for PATCH /contacts/{id}. All fields optional.
+    Send null to clear a field: `account_id: null` removes the contact from
+    its account, `business_address: null` removes the address.
+    """
+
+    not_nullable = frozenset({"first_name", "last_name", "access", "do_not_call"})
 
     first_name: Optional[str] = Field(None, min_length=1, max_length=64)
     last_name: Optional[str] = Field(None, min_length=1, max_length=64)
@@ -168,8 +180,8 @@ class ContactUpdate(BaseModel):
     title: Optional[str] = Field(None, max_length=64)
     department: Optional[str] = Field(None, max_length=64)
     source: Optional[str] = Field(None, max_length=32)
-    email: Optional[EmailStr] = None
-    alt_email: Optional[EmailStr] = None
+    email: Optional[Email] = None
+    alt_email: Optional[Email] = None
     phone: Optional[str] = Field(None, max_length=32)
     mobile: Optional[str] = Field(None, max_length=32)
     fax: Optional[str] = Field(None, max_length=32)
@@ -195,7 +207,13 @@ class ContactOpportunitySummary(BaseModel):
     id: int
     name: str
     stage: Optional[str] = None
-    amount: Optional[float] = None
+    amount: Optional[Decimal] = None
+
+
+class ContactOpportunities(BaseModel):
+    """Response for GET /contacts/{id}/opportunities."""
+    contact_id: int
+    opportunities: List[ContactOpportunitySummary]
 
 
 class ContactAccountSummary(BaseModel):

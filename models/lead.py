@@ -8,21 +8,23 @@
 #   belongs_to :campaign, optional: true      → nullable FK to campaigns
 #   belongs_to :assignee, FK: assigned_to     → nullable FK to users
 #   has_one :contact, dependent: :nullify     → on destroy, nullify lead_id in contacts
-#   has_many :tasks, as: :asset              → polymorphic tasks
 #   has_one :business_address               → filtered relationship
-#   has_many :addresses                     → polymorphic
-#   has_many :emails, as: :mediator         → polymorphic
 #   serialize :subscribed_users             → JSON Text
 #   accepts_nested_attributes_for :business_address → router/schema handles
 #   scope :state (filters w/ "other" NULL)  → classmethod with optional NULL
 #   scope :created_by                       → classmethod
 #   scope :assigned_to                      → classmethod
 #   scope :text_search                      → ILIKE search
-#   before_create :set_initial_permissions  → after_insert event
-#   after_create :add_comment              → handled in router
-#   Lead::CONVERT action (lead → contact)  → convert() method
+#   after_create :subscribe_users           → after_insert event
+#   LeadsController#convert (lead → contact) → routers/leads.py:convert_lead
 #   Lead status values from Settings        → LeadStatus enum
 #   deleted_at (acts_as_paranoid)          → nullable DateTime
+#
+# Not ported: campaigns (campaign_id is kept as a plain integer), tasks,
+# emails, comments (comment_body on create is rejected, not stored), and the
+# upstream columns zoom, teams, signal, instagram, mastodon, bluesky.
+#
+# Loading: every relationship is lazy="raise"; see models/account.py.
 # ---------------------------------------------------------------------------
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from enum import Enum
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, Optional
 
 from sqlalchemy import (
     Boolean,
@@ -39,15 +41,17 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
-    UniqueConstraint,
+    and_,
     event,
     func,
     or_,
     select,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, foreign, mapped_column, relationship
 
-from database import Base, BigIntPK
+from database import LIKE_ESCAPE, Base, BigIntPK, like_contains, utcnow
+
+from .address import Address
 
 if TYPE_CHECKING:
     from .contact import Contact
@@ -100,7 +104,7 @@ class Lead(Base):
     Key business rules:
       - A lead can be "converted" to a Contact (with optional Account + Opportunity).
         Rails: LeadsController#convert sets status="converted" and creates linked contact.
-        Python: Lead.convert() method + router logic.
+        Python: routers/leads.py:convert_lead.
       - rating: integer 0-5 (star rating)
       - do_not_call: boolean flag to prevent phone outreach
       - status can be NULL ("other" in filter scope)
@@ -123,9 +127,8 @@ class Lead(Base):
     user_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), index=True
     )
-    campaign_id: Mapped[Optional[int]] = mapped_column(
-        Integer  # campaign_id — FK omitted: campaigns table not in migration scope, index=True
-    )
+    # No foreign key: the campaigns table is outside the ported modules.
+    campaign_id: Mapped[Optional[int]] = mapped_column(Integer, index=True)
     assigned_to: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), index=True
     )
@@ -156,8 +159,8 @@ class Lead(Base):
     # -------------------------------------------------------------------------
     # Contact details
     # -------------------------------------------------------------------------
-    email: Mapped[Optional[str]] = mapped_column(String(64))
-    alt_email: Mapped[Optional[str]] = mapped_column(String(64))
+    email: Mapped[Optional[str]] = mapped_column(String(254))
+    alt_email: Mapped[Optional[str]] = mapped_column(String(254))
     phone: Mapped[Optional[str]] = mapped_column(String(32))
     mobile: Mapped[Optional[str]] = mapped_column(String(32))
 
@@ -215,9 +218,24 @@ class Lead(Base):
     contact: Mapped[Optional["Contact"]] = relationship(
         "Contact",
         foreign_keys="[Contact.lead_id]",
-        # NOTE: dependent: :nullify → we do NOT cascade delete.
-        # The router must explicitly nullify contact.lead_id on lead deletion.
-        lazy="selectin",
+        back_populates="lead",
+        uselist=False,
+        lazy="raise",
+    )
+
+    # Rails: has_one :business_address, -> { where(address_type: "Business") },
+    #        as: :addressable, class_name: "Address"
+    business_address: Mapped[Optional["Address"]] = relationship(
+        Address,
+        primaryjoin=lambda: and_(
+            foreign(Address.addressable_id) == Lead.id,
+            Address.addressable_type == "Lead",
+            Address.address_type == "Business",
+            Address.deleted_at.is_(None),
+        ),
+        viewonly=True,
+        uselist=False,
+        lazy="raise",
     )
 
     # =========================================================================
@@ -244,7 +262,7 @@ class Lead(Base):
         IMPORTANT: Rails also nullifies lead_id on the associated contact.
         Router must handle: contact.lead_id = None after this call.
         """
-        self.deleted_at = datetime.utcnow()
+        self.deleted_at = utcnow()
 
     def restore(self) -> None:
         """Rails: lead.restore!"""
@@ -279,7 +297,7 @@ class Lead(Base):
         return select(cls).where(cls.deleted_at.is_(None))
 
     @classmethod
-    def scope_state(cls, filters: list, include_null: bool = False):
+    def state_clause(cls, filters: list, include_null: bool = False):
         """
         Rails: scope :state, lambda { |filters|
           where(['status IN (?)' + (filters.delete('other') ?
@@ -287,11 +305,16 @@ class Lead(Base):
         }
         The 'other' filter maps to NULL status values.
         include_null=True when the caller passes 'other' in filters.
+        Returned as a bare condition so it combines with other filters.
         """
-        stmt = cls.scope_active()
         if include_null:
-            return stmt.where(or_(cls.status.in_(filters), cls.status.is_(None)))
-        return stmt.where(cls.status.in_(filters))
+            return or_(cls.status.in_(filters), cls.status.is_(None))
+        return cls.status.in_(filters)
+
+    @classmethod
+    def scope_state(cls, filters: list, include_null: bool = False):
+        """Rails: Lead.state(filters)"""
+        return cls.scope_active().where(cls.state_clause(filters, include_null))
 
     @classmethod
     def scope_created_by(cls, user_id: int):
@@ -314,22 +337,28 @@ class Lead(Base):
         return cls.scope_active().where(cls.assigned_to.is_(None))
 
     @classmethod
-    def scope_text_search(cls, query: str):
+    def text_search_clause(cls, query: str):
         """
         Rails: scope :text_search — searches first_name, last_name, company, email.
-        Converted to ILIKE across all relevant columns.
+        ILIKE across those columns; % and _ in the query are taken literally.
+        Returned as a bare condition so it combines with other filters.
         """
-        term = f"%{query.replace(' ', '%')}%"
-        return cls.scope_active().where(
-            or_(
-                cls.first_name.ilike(term),
-                cls.last_name.ilike(term),
-                (cls.first_name + " " + cls.last_name).ilike(term),
-                (cls.last_name + " " + cls.first_name).ilike(term),
-                cls.company.ilike(f"%{query}%"),
-                cls.email.ilike(f"%{query}%"),
-            )
+        name = "%".join(like_contains(part)[1:-1] for part in query.split())
+        name = f"%{name}%"
+        whole = like_contains(query)
+        return or_(
+            cls.first_name.ilike(name, escape=LIKE_ESCAPE),
+            cls.last_name.ilike(name, escape=LIKE_ESCAPE),
+            (cls.first_name + " " + cls.last_name).ilike(name, escape=LIKE_ESCAPE),
+            (cls.last_name + " " + cls.first_name).ilike(name, escape=LIKE_ESCAPE),
+            cls.company.ilike(whole, escape=LIKE_ESCAPE),
+            cls.email.ilike(whole, escape=LIKE_ESCAPE),
         )
+
+    @classmethod
+    def scope_text_search(cls, query: str):
+        """Rails: Lead.text_search(query)"""
+        return cls.scope_active().where(cls.text_search_clause(query))
 
     def __repr__(self) -> str:
         return f"<Lead id={self.id} name={self.full_name!r} status={self.status!r}>"
@@ -351,13 +380,3 @@ def lead_after_insert(mapper, connection, target: Lead):
             .where(Lead.__table__.c.id == target.id)
             .values(subscribed_users=json.dumps([target.user_id]))
         )
-
-
-@event.listens_for(Lead, "before_update")
-def lead_before_update(mapper, connection, target: Lead):
-    """
-    Rails: LeadObserver#before_update / lead_observer.rb
-    If status changes to 'converted', record is being processed via convert action.
-    Additional observer logic (audit trail etc) would go here.
-    """
-    pass  # Extend with audit logging as needed
