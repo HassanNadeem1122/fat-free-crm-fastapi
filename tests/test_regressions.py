@@ -6,6 +6,8 @@
 
 from decimal import Decimal
 
+import pytest
+
 from httpx import AsyncClient
 
 from tests.conftest import (
@@ -299,7 +301,7 @@ class TestWrongResults:
     async def test_lead_search_and_state_filter_combine(self, client: AsyncClient, auth_headers: dict):
         """state= used to replace the whole query, dropping q=."""
         await _create(client, LEADS, make_lead_payload(last_name="Alpha", status="new"), auth_headers)
-        await _create(client, LEADS, make_lead_payload(last_name="Alpha", status="dead"), auth_headers)
+        await _create(client, LEADS, make_lead_payload(last_name="Alpha", status="rejected"), auth_headers)
         await _create(client, LEADS, make_lead_payload(last_name="Beta", status="new"), auth_headers)
 
         data = await _get(client, f"{LEADS}?q=Alpha&state=new", auth_headers)
@@ -564,3 +566,74 @@ class TestRequestIdAndStartup:
         assert should_create_tables(pg, "1") is True
         assert should_create_tables(lite, "0") is False
         assert should_create_tables(pg, "") is False
+
+
+@pytest.mark.parametrize("resource", ["accounts", "contacts", "leads", "opportunities"])
+async def test_search_term_length_is_capped(client: AsyncClient, auth_headers: dict, resource: str):
+    """Every word in q becomes another LIKE pattern, so q needs an upper bound."""
+    ok = await client.get(f"/api/v1/{resource}", params={"q": "a" * 100}, headers=auth_headers)
+    assert ok.status_code == 200
+
+    too_long = await client.get(f"/api/v1/{resource}", params={"q": "a" * 101}, headers=auth_headers)
+    assert too_long.status_code == 422
+
+
+class TestPicklistsMatchUpstream:
+    """
+    Fat Free CRM keeps its status, source and stage lists in
+    config/settings.default.yml. The first version of this port said it used
+    those defaults but shipped different lists, so a lead that Fat Free CRM
+    calls "contacted" or "rejected" could not be stored. The expected values
+    below are copied from upstream commit 6ac8d4f.
+    """
+
+    LEAD_STATUS = ["new", "contacted", "converted", "rejected"]
+    LEAD_SOURCE = [
+        "campaign", "cold_call", "conference", "online", "referral",
+        "self", "web", "word_of_mouth", "other",
+    ]
+    OPPORTUNITY_STAGE = [
+        "prospecting", "analysis", "presentation", "proposal",
+        "negotiation", "final_review", "won", "lost",
+    ]
+
+    def test_models_and_schemas_use_the_upstream_lists(self):
+        from typing import get_args
+
+        from models.lead import LeadSource, LeadStatus
+        from models.opportunity import OpportunityStage
+        from schemas.lead import LEAD_SOURCE_VALUES, LEAD_STATUS_VALUES
+        from schemas.opportunity import OPPORTUNITY_SOURCE_VALUES, OPPORTUNITY_STAGE_VALUES
+
+        assert [s.value for s in LeadStatus] == self.LEAD_STATUS
+        assert [s.value for s in LeadSource] == self.LEAD_SOURCE
+        assert [s.value for s in OpportunityStage] == self.OPPORTUNITY_STAGE
+        assert list(get_args(LEAD_STATUS_VALUES)) == self.LEAD_STATUS
+        assert list(get_args(LEAD_SOURCE_VALUES)) == self.LEAD_SOURCE
+        assert list(get_args(OPPORTUNITY_STAGE_VALUES)) == self.OPPORTUNITY_STAGE
+        assert list(get_args(OPPORTUNITY_SOURCE_VALUES)) == self.LEAD_SOURCE
+
+    async def test_api_accepts_upstream_values_and_refuses_others(
+        self, client: AsyncClient, auth_headers: dict
+    ):
+        lead = await client.post(
+            LEADS,
+            json=make_lead_payload(status="rejected", source="referral"),
+            headers=auth_headers,
+        )
+        assert lead.status_code == 201, lead.text
+
+        opportunity = await client.post(
+            OPPS,
+            json=make_opportunity_payload(stage="final_review", source="web"),
+            headers=auth_headers,
+        )
+        assert opportunity.status_code == 201, opportunity.text
+
+        for url, payload in (
+            (LEADS, make_lead_payload(email="x@example.com", status="in_process")),
+            (LEADS, make_lead_payload(email="y@example.com", source="trade_show")),
+            (OPPS, make_opportunity_payload(stage="needs_analysis")),
+        ):
+            resp = await client.post(url, json=payload, headers=auth_headers)
+            assert resp.status_code == 422, resp.text

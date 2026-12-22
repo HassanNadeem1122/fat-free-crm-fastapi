@@ -38,6 +38,10 @@ ENTITIES = (Account, Contact, Lead, Opportunity)
 DEFAULT_PER_PAGE = 20
 MAX_PER_PAGE = 100
 
+# Longest accepted q= search term. Each word in it becomes one more LIKE
+# pattern, so it needs a bound.
+MAX_SEARCH_LENGTH = 100
+
 
 # ---------------------------------------------------------------------------
 # Visibility

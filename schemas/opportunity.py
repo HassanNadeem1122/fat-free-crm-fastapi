@@ -31,14 +31,12 @@ from .common import Money, PatchModel
 # Rails: Setting.unroll(:opportunity_stage), Setting.unroll(:lead_source)
 # ---------------------------------------------------------------------------
 OPPORTUNITY_STAGE_VALUES = Literal[
-    "prospecting", "analysis", "needs_analysis", "value_proposition",
-    "id_decision_makers", "perception_analysis", "proposal",
-    "negotiation", "review", "delivery", "won", "lost",
+    "prospecting", "analysis", "presentation", "proposal",
+    "negotiation", "final_review", "won", "lost",
 ]
 OPPORTUNITY_SOURCE_VALUES = Literal[
-    "cold_call", "existing_customer", "self_generated", "employee",
-    "partner", "public_relations", "direct_mail", "conference",
-    "trade_show", "web_site", "word_of_mouth", "other",
+    "campaign", "cold_call", "conference", "online", "referral",
+    "self", "web", "word_of_mouth", "other",
 ]
 
 

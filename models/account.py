@@ -23,8 +23,8 @@
 # endpoints to a fixed number of queries and lets the same place filter
 # related records by who is asking.
 #   deleted_at (acts_as_paranoid)          → nullable DateTime; excluded in active scope
-#   counter_cache :contacts_count          → maintained by DB triggers / app logic
-#   counter_cache :opportunities_count     → maintained by DB triggers / app logic
+#   counter_cache :contacts_count          → recounted from the join table (routers/common.py)
+#   counter_cache :opportunities_count     → recounted from the join table (routers/common.py)
 #   after_create :set_initial_subscriptions → SQLAlchemy @event.listens_for INSERT
 # ---------------------------------------------------------------------------
 

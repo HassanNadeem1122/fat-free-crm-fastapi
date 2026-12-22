@@ -5,6 +5,8 @@
 # The original suite had no tests for the auth router at all.
 # ---------------------------------------------------------------------------
 
+import asyncio
+import threading
 from datetime import datetime, timedelta, timezone
 
 import jwt as pyjwt
@@ -231,3 +233,76 @@ class TestCors:
             "https://a.example",
             "https://b.example",
         ]
+
+
+class TestHashingDoesNotBlockTheServer:
+    """
+    bcrypt at cost 12 takes a noticeable fraction of a second. Run on the
+    event loop it stalls every other request for that long, and login and
+    register need no token, so anyone could do it on purpose.
+
+    The stand-ins below wait until the test releases them. The test can only
+    do that, and serve another request meanwhile, if the event loop is free
+    while they wait. On a blocked loop the wait times out instead.
+    """
+
+    @staticmethod
+    def _gate():
+        started, release, outcome = threading.Event(), threading.Event(), {}
+
+        def wait_for_release() -> None:
+            started.set()
+            outcome["released_by_test"] = release.wait(timeout=2)
+
+        return started, release, outcome, wait_for_release
+
+    @staticmethod
+    async def _serve_health_while_hashing(client: AsyncClient, started, release, slow_call):
+        pending = asyncio.create_task(slow_call)
+        for _ in range(300):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        health = await client.get("/health")
+        release.set()
+        resp = await pending
+        assert health.status_code == 200
+        return resp
+
+    async def test_login_checks_the_password_off_the_event_loop(
+        self, client: AsyncClient, test_user, monkeypatch
+    ):
+        started, release, outcome, wait_for_release = self._gate()
+
+        def slow_verify(plain: str, hashed: str) -> bool:
+            wait_for_release()
+            return True
+
+        monkeypatch.setattr("routers.auth.verify_password", slow_verify)
+        resp = await self._serve_health_while_hashing(
+            client, started, release,
+            client.post(f"{AUTH}/login", json={"email": test_user.email, "password": "anything"}),
+        )
+        assert resp.status_code == 200
+        assert outcome["released_by_test"], "the event loop was blocked during the password check"
+
+    async def test_register_hashes_the_password_off_the_event_loop(
+        self, client: AsyncClient, monkeypatch
+    ):
+        started, release, outcome, wait_for_release = self._gate()
+        real_hash = auth.hash_password
+
+        def slow_hash(plain: str) -> str:
+            wait_for_release()
+            return real_hash(plain)
+
+        monkeypatch.setattr("routers.auth.hash_password", slow_hash)
+        resp = await self._serve_health_while_hashing(
+            client, started, release,
+            client.post(
+                f"{AUTH}/register",
+                json={"email": "slow@example.com", "password": "long enough password"},
+            ),
+        )
+        assert resp.status_code == 201
+        assert outcome["released_by_test"], "the event loop was blocked while the password was hashed"

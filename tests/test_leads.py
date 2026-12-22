@@ -24,14 +24,14 @@ class TestLeadList:
     async def test_list_leads_state_filter(self, client: AsyncClient, auth_headers: dict):
         """Rails: scope :state — filters by status array, handles 'other' as NULL"""
         await client.post(BASE, json=make_lead_payload(status="new"), headers=auth_headers)
-        await client.post(BASE, json=make_lead_payload(status="assigned"), headers=auth_headers)
+        await client.post(BASE, json=make_lead_payload(status="contacted"), headers=auth_headers)
         # NULL status
         payload_null = make_lead_payload()
         del payload_null["status"]
         await client.post(BASE, json=payload_null, headers=auth_headers)
 
         # Filter by specific state
-        resp = await client.get(f"{BASE}?state=new&state=assigned", headers=auth_headers)
+        resp = await client.get(f"{BASE}?state=new&state=contacted", headers=auth_headers)
         assert resp.status_code == 200
         assert len(resp.json()["items"]) == 2
 

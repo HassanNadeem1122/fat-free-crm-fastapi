@@ -7,7 +7,7 @@
 #   validates :last_name,  presence: true, length: { max: 64 }
 #   validates :access, inclusion: %w[Public Private Shared]
 #   validates :rating, numericality: { only_integer: true, gte: 0 }
-#   validates :status, inclusion: %w[new assigned in_process converted recycled dead], allow_nil: true
+#   validates :status, inclusion: Setting.unroll(:lead_status) → new contacted converted rejected
 #   validates :do_not_call, inclusion: [true, false]
 #   validates :email, format: /.../
 #
@@ -31,13 +31,11 @@ from .opportunity import OPPORTUNITY_STAGE_VALUES
 # Status and Source literals
 # Rails: Setting.unroll(:lead_status), Setting.unroll(:lead_source)
 # ---------------------------------------------------------------------------
-LEAD_STATUS_VALUES = Literal[
-    "new", "assigned", "in_process", "converted", "recycled", "dead"
-]
+# Defaults from upstream's config/settings.default.yml.
+LEAD_STATUS_VALUES = Literal["new", "contacted", "converted", "rejected"]
 LEAD_SOURCE_VALUES = Literal[
-    "cold_call", "existing_customer", "self_generated", "employee",
-    "partner", "public_relations", "direct_mail", "conference",
-    "trade_show", "web_site", "word_of_mouth", "other",
+    "campaign", "cold_call", "conference", "online", "referral",
+    "self", "web", "word_of_mouth", "other",
 ]
 
 

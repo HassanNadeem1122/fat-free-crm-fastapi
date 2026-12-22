@@ -5,7 +5,7 @@
 #
 # Rails → SQLAlchemy pattern map:
 #   belongs_to :user, optional: true          → nullable FK to users
-#   belongs_to :campaign, optional: true      → nullable FK to campaigns
+#   belongs_to :campaign, optional: true      → plain integer (campaigns are not ported)
 #   belongs_to :assignee, FK: assigned_to     → nullable FK to users
 #   has_one :contact, dependent: :nullify     → on destroy, nullify lead_id in contacts
 #   has_one :business_address               → filtered relationship
@@ -63,32 +63,29 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 class LeadStatus(str, Enum):
     """
-    Rails: lead status values from Setting.unroll(:lead_status).
-    Fat Free CRM ships with these defaults in config/settings.yml.
+    Rails: Setting.unroll(:lead_status).
+    The values are the defaults in upstream's config/settings.default.yml
+    (checked against commit 6ac8d4f; tests/test_regressions.py pins them).
     Stored as a String(32) in the DB, validated at the Pydantic layer.
     """
     NEW = "new"
-    ASSIGNED = "assigned"
-    IN_PROCESS = "in_process"
+    CONTACTED = "contacted"
     CONVERTED = "converted"
-    RECYCLED = "recycled"
-    DEAD = "dead"
+    REJECTED = "rejected"
 
 
 # ---------------------------------------------------------------------------
 # Rails: Setting.unroll(:lead_source) — same values shared with contacts
 # ---------------------------------------------------------------------------
 class LeadSource(str, Enum):
+    """Defaults from upstream's config/settings.default.yml (lead_source)."""
+    CAMPAIGN = "campaign"
     COLD_CALL = "cold_call"
-    EXISTING_CUSTOMER = "existing_customer"
-    SELF_GENERATED = "self_generated"
-    EMPLOYEE = "employee"
-    PARTNER = "partner"
-    PUBLIC_RELATIONS = "public_relations"
-    DIRECT_MAIL = "direct_mail"
     CONFERENCE = "conference"
-    TRADE_SHOW = "trade_show"
-    WEB_SITE = "web_site"
+    ONLINE = "online"
+    REFERRAL = "referral"
+    SELF = "self"
+    WEB = "web"
     WORD_OF_MOUTH = "word_of_mouth"
     OTHER = "other"
 

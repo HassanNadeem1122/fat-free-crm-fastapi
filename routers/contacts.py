@@ -49,6 +49,7 @@ from schemas.contact import (
 from .common import (
     DEFAULT_PER_PAGE,
     MAX_PER_PAGE,
+    MAX_SEARCH_LENGTH,
     build_vcard,
     count_rows,
     ensure_users_exist,
@@ -77,7 +78,7 @@ router = APIRouter(prefix="/contacts", tags=["contacts"])
 async def list_contacts(
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=DEFAULT_PER_PAGE, ge=1, le=MAX_PER_PAGE),
-    q: Optional[str] = Query(default=None, description="Text search on first and last name"),
+    q: Optional[str] = Query(default=None, max_length=MAX_SEARCH_LENGTH, description="Text search on first and last name"),
     source: Optional[str] = Query(default=None),
     assigned_to: Optional[int] = Query(default=None),
     created_by: Optional[int] = Query(default=None),

@@ -9,6 +9,8 @@
 #   DELETE /users/sign_out  → POST /api/v1/auth/logout  (client deletes token)
 # ---------------------------------------------------------------------------
 
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from sqlalchemy.exc import IntegrityError
@@ -92,8 +94,12 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
     # Rails: user&.valid_password?(params[:user][:password])
     # Always run one bcrypt check, so an unknown email takes as long to
     # reject as a wrong password and cannot be told apart by timing.
-    password_ok = verify_password(
-        body.password, user.hashed_password if user else DUMMY_PASSWORD_HASH
+    # bcrypt is slow on purpose. It runs in a worker thread so the event loop
+    # keeps serving other requests while it works.
+    password_ok = await asyncio.to_thread(
+        verify_password,
+        body.password,
+        user.hashed_password if user else DUMMY_PASSWORD_HASH,
     )
     if not user or not password_ok:
         raise HTTPException(
@@ -130,9 +136,12 @@ async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
             detail={"errors": {"email": ["has already been taken"]}},
         )
 
+    # Hashed in a worker thread for the same reason as the check in login.
+    hashed_password = await asyncio.to_thread(hash_password, body.password)
+
     user = User(
         email=body.email.lower(),
-        hashed_password=hash_password(body.password),
+        hashed_password=hashed_password,
         first_name=body.first_name,
         last_name=body.last_name,
     )

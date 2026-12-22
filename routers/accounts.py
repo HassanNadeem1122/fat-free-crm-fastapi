@@ -42,6 +42,7 @@ from schemas.account import (
 from .common import (
     DEFAULT_PER_PAGE,
     MAX_PER_PAGE,
+    MAX_SEARCH_LENGTH,
     count_rows,
     ensure_users_exist,
     get_deleted_or_404,
@@ -65,7 +66,7 @@ router = APIRouter(prefix="/accounts", tags=["accounts"])
 async def list_accounts(
     page: int = Query(default=1, ge=1, description="Page number (Rails: page_param)"),
     per_page: int = Query(default=DEFAULT_PER_PAGE, ge=1, le=MAX_PER_PAGE, description="Per page"),
-    q: Optional[str] = Query(default=None, description="Text search on name (Rails: ransack)"),
+    q: Optional[str] = Query(default=None, max_length=MAX_SEARCH_LENGTH, description="Text search on name (Rails: ransack)"),
     category: Optional[str] = Query(default=None, description="Filter by category"),
     assigned_to: Optional[int] = Query(default=None, description="Filter by assignee"),
     created_by: Optional[int] = Query(default=None, description="Filter by creator"),

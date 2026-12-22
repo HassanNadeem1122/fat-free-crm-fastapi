@@ -5,7 +5,7 @@
 #
 # Rails → SQLAlchemy pattern map:
 #   belongs_to :user, optional: true           → nullable FK
-#   belongs_to :campaign, optional: true       → nullable FK
+#   belongs_to :campaign, optional: true       → plain integer (campaigns are not ported)
 #   belongs_to :assignee, FK: assigned_to      → nullable FK to users
 #   has_one :account_opportunity               → one join record
 #   has_one :account, through: ao             → via secondary join
@@ -66,20 +66,17 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 class OpportunityStage(str, Enum):
     """
-    Rails: opportunity stage values from Setting.unroll(:opportunity_stage).
-    Fat Free CRM ships these defaults in config/settings.yml.
+    Rails: Setting.unroll(:opportunity_stage).
+    The values are the defaults in upstream's config/settings.default.yml
+    (checked against commit 6ac8d4f; tests/test_regressions.py pins them).
     Stored as String(32); won/lost have special business logic.
     """
     PROSPECTING = "prospecting"
     ANALYSIS = "analysis"
-    NEEDS_ANALYSIS = "needs_analysis"
-    VALUE_PROPOSITION = "value_proposition"
-    ID_DECISION_MAKERS = "id_decision_makers"
-    PERCEPTION_ANALYSIS = "perception_analysis"
+    PRESENTATION = "presentation"
     PROPOSAL = "proposal"
     NEGOTIATION = "negotiation"
-    REVIEW = "review"
-    DELIVERY = "delivery"
+    FINAL_REVIEW = "final_review"
     # Terminal stages — used in scopes :won, :lost
     WON = "won"
     LOST = "lost"

@@ -46,6 +46,7 @@ from schemas.lead import (
 from .common import (
     DEFAULT_PER_PAGE,
     MAX_PER_PAGE,
+    MAX_SEARCH_LENGTH,
     build_vcard,
     copy_business_address,
     count_rows,
@@ -75,7 +76,7 @@ router = APIRouter(prefix="/leads", tags=["leads"])
 async def list_leads(
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=DEFAULT_PER_PAGE, ge=1, le=MAX_PER_PAGE),
-    q: Optional[str] = Query(default=None, description="Text search (name, company, email)"),
+    q: Optional[str] = Query(default=None, max_length=MAX_SEARCH_LENGTH, description="Text search (name, company, email)"),
     # Rails: scope :state → status filter
     state: Optional[List[str]] = Query(
         default=None,

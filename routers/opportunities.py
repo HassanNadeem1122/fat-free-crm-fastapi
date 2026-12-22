@@ -48,6 +48,7 @@ from schemas.opportunity import (
 from .common import (
     DEFAULT_PER_PAGE,
     MAX_PER_PAGE,
+    MAX_SEARCH_LENGTH,
     count_rows,
     ensure_users_exist,
     get_deleted_or_404,
@@ -135,7 +136,7 @@ async def get_opportunity_stages(
 async def list_opportunities(
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=DEFAULT_PER_PAGE, ge=1, le=MAX_PER_PAGE),
-    q: Optional[str] = Query(default=None, description="Text search (name or numeric ID)"),
+    q: Optional[str] = Query(default=None, max_length=MAX_SEARCH_LENGTH, description="Text search (name or numeric ID)"),
     # Rails: scope :state → stage filters; 'other' = NULL stage
     state: Optional[List[str]] = Query(
         default=None,
