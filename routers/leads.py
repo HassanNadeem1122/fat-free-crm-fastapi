@@ -311,7 +311,7 @@ async def convert_lead(
     # Rails: guard — cannot convert an already-converted lead
     if lead.is_converted:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail="Lead is already converted",
         )
 

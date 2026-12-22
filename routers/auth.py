@@ -126,7 +126,7 @@ async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
     )
     if existing.scalar_one_or_none():
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail={"errors": {"email": ["has already been taken"]}},
         )
 
@@ -144,7 +144,7 @@ async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
         # check above passed for both, the unique index stops the second.
         await db.rollback()
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail={"errors": {"email": ["has already been taken"]}},
         )
 

@@ -24,7 +24,7 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -197,7 +197,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         errors.setdefault(field, []).append(error["msg"])
 
     return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=422,
         content={
             "error": "Validation failed",
             "errors": errors,          # Rails: { errors: { field: [messages] } }

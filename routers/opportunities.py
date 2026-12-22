@@ -343,7 +343,7 @@ async def update_opportunity(
     # body let `{"discount": 600}` through against a stored amount of 500.
     if opp.discount is not None and opp.amount is not None and opp.discount > opp.amount:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail={"errors": {"discount": ["cannot exceed the opportunity amount"]}},
         )
 

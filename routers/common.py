@@ -185,7 +185,7 @@ async def ensure_users_exist(db: AsyncSession, **user_ids: Optional[int]) -> Non
     }
     if unknown:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"errors": unknown}
+            status_code=422, detail={"errors": unknown}
         )
 
 
