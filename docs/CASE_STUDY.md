@@ -17,6 +17,7 @@ I did the review and the fixes working with Claude Code. The commits carry its c
 | SQL statements per list request | 8 to 18 | 5 or 6 |
 | Migrations | none, although the README named Alembic | one Alembic revision, checked by a test |
 | Fresh clone runs | only with PostgreSQL set up | yes, on a local SQLite file |
+| Checked on PostgreSQL | no | migration and a 39-step smoke test, in CI |
 | Known advisories in pinned dependencies | 27 in 4 packages | unchanged, see "Dependencies" |
 
 ## Why the suite failed
@@ -148,7 +149,7 @@ Check out a commit, install its requirements and run `pytest tests/ -q`.
 | `e271f3a` | CI, smoke test, requirements cleanup | 121 passed |
 | `809ce63` | second-pass fixes and 21 more tests | 142 passed |
 
-All runs: Python 3.12 on Windows 11, pinned dependencies, SQLite.
+All runs: Python 3.12 on Windows 11, pinned dependencies, SQLite. CI repeated the last one on Linux with Python 3.11 and 3.12: 142 passed on each.
 
 ### Other checks
 
@@ -156,7 +157,8 @@ All runs: Python 3.12 on Windows 11, pinned dependencies, SQLite.
 - **Coverage.** The suite runs 94% of the application's lines (1,794 statements, 112 not run), and 95% or more of every router. Most of the lines it misses are model scope methods that nothing calls. I measured this with coverage.py and its greenlet setting turned on. Without that setting it reports 82%, because it loses track of lines that run after SQLAlchemy switches greenlets.
 - **Live server.** I started the app with uvicorn and no configuration, then registered, created an account and a lead, converted the lead, and read the dashboard and a vCard over HTTP.
 - **Smoke script.** `scripts/smoke_test.py` makes 39 checks through the API after `alembic upgrade head`. It passes on SQLite, twice in a row against the same database.
-- **Migrations.** Upgrade, `alembic check` and downgrade run clean on SQLite. For PostgreSQL I rendered the migration to SQL offline and read it (`BIGSERIAL` keys, `TIMESTAMP WITH TIME ZONE` columns).
+- **Migrations.** Upgrade, `alembic check` and downgrade run clean on SQLite locally.
+- **PostgreSQL, in CI.** On commit `8b3850d` the CI job applied the migration to PostgreSQL 16, `alembic check` reported no difference from the models, the smoke script passed all 39 checks over `postgresql+asyncpg`, and the downgrade ran. It passed on its first run. That was the first time this code met PostgreSQL.
 - **Static checks.** pyflakes reports nothing unexpected in the application code.
 
 ### Dependencies
@@ -178,9 +180,9 @@ The upgrade is not applied on this branch. Moving FastAPI across 57 minor releas
 
 ## What is not done or not verified
 
-- **PostgreSQL.** Nothing here has run against a PostgreSQL server. The machine I worked on has neither PostgreSQL nor Docker. The CI workflow (`.github/workflows/ci.yml`) applies the migrations to PostgreSQL 16, runs `alembic check`, runs the smoke script and rolls back. That job had not run when I wrote this. The scan flagged two things that only PostgreSQL can settle. Foreign-key columns are `INTEGER` while the keys they point at are `BIGINT`, which mirrors upstream's schema but has not been exercised here. And values that overflow a column may fail differently than on SQLite.
+- **PostgreSQL beyond the smoke test.** The machine I worked on has neither PostgreSQL nor Docker, so PostgreSQL runs only in CI, and only the migration and the 39 smoke checks run there. Two things the scans flagged are still open. Foreign-key columns are `INTEGER` while the keys they point at are `BIGINT`, which mirrors upstream's schema and works in the smoke test, but an id above 2,147,483,647 is untested. And values that overflow a column may fail differently than on SQLite.
 - **The pytest suite itself only runs on SQLite.** Its fixtures insert users with fixed ids, which would collide with PostgreSQL sequences. The smoke script is the PostgreSQL check.
-- **Python 3.11.** The CI matrix includes it. I only ran 3.12 locally.
+- **Platforms.** Run on Windows locally and on Linux in CI. Not run on macOS.
 - **Dependency upgrade.** Tested, not applied. See above.
 - **Parity with Rails.** I matched behaviour by reading the Rails source. I did not run Fat Free CRM next to this port and compare responses, so there is no differential test.
 - **Response headers under a real server.** The vCard filename is sanitized and tested through the ASGI test client. I did not test how uvicorn treats a CR or LF in that header.

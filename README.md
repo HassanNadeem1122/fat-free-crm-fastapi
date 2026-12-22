@@ -18,15 +18,16 @@ After publishing the first version I went back and reviewed it properly. The tes
 | SQL statements per list request | 8 to 18 | 5 or 6 |
 | Database migrations | none | Alembic, checked against the models by a test |
 | Runs from a fresh clone | needs PostgreSQL | yes, on a local SQLite file |
+| Checked on PostgreSQL | no | migrations and a 39-step smoke test, in CI |
 
 Two limits you should know about before relying on it:
 
-- **It has not run against PostgreSQL yet.** Every test and check so far ran on SQLite. The CI workflow in this repository applies the migrations to PostgreSQL 16 and walks the main flow through the API, and the badge above shows whether that job passes.
+- **PostgreSQL is checked by CI, through a smoke script.** The pytest suite runs on SQLite. On every pull request and every push to `main`, CI also applies the migrations to PostgreSQL 16, confirms they match the models, walks the main flow through the API (39 checks) and rolls back. That job passes. It is a smoke test, so behaviour it does not touch is unproven on PostgreSQL.
 - **The pinned dependencies are from 2024 and have known security advisories.** The suite also passes on the current releases, which have none on record. The case study lists the details.
 
 ## Run it
 
-You need Python 3.11 or newer. I developed and tested on 3.12.
+You need Python 3.11 or newer. I developed on 3.12, and CI runs the suite on 3.11 and 3.12.
 
 ```bash
 git clone https://github.com/HassanNadeem1122/fat-free-crm-fastapi
