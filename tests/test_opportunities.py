@@ -4,6 +4,8 @@
 # Rails: spec/controllers/entities/opportunities_controller_spec.rb
 # ---------------------------------------------------------------------------
 
+from decimal import Decimal
+
 import pytest
 from httpx import AsyncClient
 
@@ -56,9 +58,9 @@ class TestOpportunityDashboard:
         data = resp.json()
         assert len(data["pipeline"]) == 2
         # 1000 + 2000
-        assert data["total_pipeline_value"] == "3000.0"
+        assert Decimal(data["total_pipeline_value"]) == Decimal("3000")
         # 1000*0.5 + 2000*0.25 = 500 + 500
-        assert data["total_weighted_value"] == "1000.0"
+        assert Decimal(data["total_weighted_value"]) == Decimal("1000")
 
 
 @pytest.mark.asyncio
@@ -73,9 +75,9 @@ class TestOpportunityCreate:
         data = resp.json()
         
         # amount - discount
-        assert data["net_amount"] == "900.0"
+        assert Decimal(data["net_amount"]) == Decimal("900")
         # amount * probability / 100
-        assert data["weighted_amount"] == "200.0"
+        assert Decimal(data["weighted_amount"]) == Decimal("200")
 
     async def test_create_opportunity_with_related_links(
         self, client: AsyncClient, auth_headers: dict
