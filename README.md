@@ -1,169 +1,182 @@
-# Fat Free CRM > FastAPI Migration
-> Migrated the core of [Fat Free CRM](https://github.com/fatfreecrm/fat_free_crm) — a Ruby on Rails CRM with 3,600+ GitHub stars used by real companies — to modern async Python.
+# Fat Free CRM on FastAPI
 
-**5,913 lines of Python. 4 modules. 35 endpoints. Full test suite. Zero shortcuts.**
+A Python rewrite of the core of [Fat Free CRM](https://github.com/fatfreecrm/fat_free_crm), an open-source Ruby on Rails CRM. It ports four modules (accounts, contacts, leads and opportunities) plus login to FastAPI, async SQLAlchemy 2.0 and Pydantic v2.
 
----
+This repository is my own code. It is not a fork and contains none of the Rails source. I wrote it by reading the upstream models, controllers and `db/schema.rb`, and every ported pattern carries a comment naming the Rails code it replaces.
 
-## Why this project exists
+[![CI](https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/ci.yml/badge.svg)](https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/ci.yml)
 
-Most companies running Rails CRMs from 2015 aren't rewriting them — they're duct-taping them. Slow response times, a shrinking pool of Rails devs, and mounting tech debt are the usual signs.
+## Where it stands
 
-This is a real migration case study. Not a toy. Not a tutorial. I took the actual Fat Free CRM source, read every model and controller, and rebuilt the core in FastAPI — preserving every piece of business logic, every validation, every soft delete, every relationship.
+After publishing the first version I went back and reviewed it properly. The test suite did not pass: 43 of 44 tests failed on a clean install. Behind that were access-control holes, requests that returned a 500, and results that were wrong. [docs/CASE_STUDY.md](docs/CASE_STUDY.md) covers what I found, what I changed and how each fix is tested.
 
-I run a codebase migration service for companies stuck on legacy stacks. This is what the output looks like.
-
----
-
-## What got migrated
-
-| Module | What it does |
-|---|---|
-| **Contacts** | Full CRUD, vCard export, text search, soft delete + restore, user assignment |
-| **Leads** | Full CRUD, lead-to-contact/account/opportunity conversion, soft delete |
-| **Accounts** | Full CRUD, contact linking/unlinking, subsidiary relationships |
-| **Opportunities** | Full CRUD, pipeline dashboard, stage tracking, revenue forecasting |
-
----
-
-## Stack comparison
-
-| Layer | Rails (original) | FastAPI (migrated) |
+| | First version | Now |
 |---|---|---|
-| Framework | Ruby on Rails 6 | FastAPI + Uvicorn |
-| ORM | ActiveRecord | SQLAlchemy 2.0 async |
-| Auth | Devise (sessions) | JWT Bearer tokens + bcrypt |
-| Validation | ActiveModel | Pydantic v2 |
-| Database | PostgreSQL | PostgreSQL (asyncpg) |
-| Tests | RSpec + FactoryBot | pytest + httpx async |
-| Migrations | ActiveRecord migrate | Alembic |
+| Test suite | 43 failed, 1 passed | 142 passed |
+| Tests | 44 | 142 |
+| Line coverage | not measurable | 94% |
+| SQL statements per list request | 8 to 18 | 5 or 6 |
+| Database migrations | none | Alembic, checked against the models by a test |
+| Runs from a fresh clone | needs PostgreSQL | yes, on a local SQLite file |
+| Checked on PostgreSQL | no | migrations and a 39-step smoke test, in CI |
 
----
+Two limits you should know about before relying on it:
 
-## Project structure
+- **PostgreSQL is checked by CI, through a smoke script.** The pytest suite runs on SQLite. On every pull request and every push to `main`, CI also applies the migrations to PostgreSQL 16, confirms they match the models, walks the main flow through the API (39 checks) and rolls back. That job passes. It is a smoke test, so behaviour it does not touch is unproven on PostgreSQL.
+- **The pinned dependencies are from 2024 and have known security advisories.** The suite also passes on the current releases, which have none on record. The case study lists the details.
 
-```
-├── main.py                   # FastAPI app, CORS, middleware, error handlers
-├── auth.py                   # bcrypt password hashing + JWT token utilities
-├── database.py               # Async SQLAlchemy engine + session factory
-├── requirements.txt
-│
-├── models/
-│   ├── user.py               # User model (replaces Devise)
-│   ├── contact.py            # Contact with relationships + search
-│   ├── lead.py               # Lead with conversion logic
-│   ├── account.py            # Account with subsidiary tree
-│   └── opportunity.py        # Opportunity with pipeline stages
-│
-├── schemas/
-│   ├── contact.py            # Create / Update / Response variants
-│   ├── lead.py
-│   ├── account.py
-│   └── opportunity.py
-│
-├── routers/
-│   ├── auth.py               # Login, register, logout
-│   ├── contacts.py           # 8 endpoints
-│   ├── leads.py              # 8 endpoints (incl. conversion)
-│   ├── accounts.py           # 8 endpoints
-│   ├── opportunities.py      # 8 endpoints + dashboard
-│   └── dependencies.py       # get_current_user, get_admin_user
-│
-└── tests/
-    ├── conftest.py           # Async test client + fixtures
-    ├── test_contacts.py
-    ├── test_leads.py
-    ├── test_accounts.py
-    └── test_opportunities.py
-```
+## Run it
 
----
-
-## Running it locally
-
-**Requirements:** Python 3.11+, PostgreSQL
+You need Python 3.11 or newer. I developed on 3.12, and CI runs the suite on 3.11 and 3.12.
 
 ```bash
 git clone https://github.com/HassanNadeem1122/fat-free-crm-fastapi
 cd fat-free-crm-fastapi
 
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-
-export DATABASE_URL=postgresql+asyncpg://user:pass@localhost/crm
-export JWT_SECRET=your-random-secret-key
 
 uvicorn main:app --reload
 ```
 
-Interactive API docs: `http://localhost:8000/api/docs`
+With no configuration the app stores data in `./crm_dev.db` (SQLite), creates the tables at startup, and signs tokens with a random key that changes on every restart. That is fine for trying it out. Interactive API docs are at `http://localhost:8000/api/docs`.
 
-**Tests** (no PostgreSQL needed — uses SQLite in-memory):
+Register a user, then send the token with every other request:
 
 ```bash
-pytest tests/ -v
+curl -X POST localhost:8000/api/v1/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"email": "me@example.com", "password": "a-long-password"}'
+
+curl localhost:8000/api/v1/accounts -H 'Authorization: Bearer <access_token>'
 ```
 
----
+### Configuration
 
-## All 35 endpoints
+| Variable | Default | Purpose |
+|---|---|---|
+| `DATABASE_URL` | `sqlite+aiosqlite:///./crm_dev.db` | Use `postgresql+asyncpg://user:pass@host/dbname` for PostgreSQL. |
+| `JWT_SECRET` | random per process | Signing key for login tokens. Must be at least 32 characters. The app refuses to start with a shorter key or a known placeholder. |
+| `CORS_ORIGINS` | none | Comma-separated list of browser origins allowed to call the API. |
+| `AUTO_CREATE_TABLES` | on for SQLite, off otherwise | Set to `1` or `0` to override. On PostgreSQL, use the migrations. |
 
-```
-POST   /api/v1/auth/login
-POST   /api/v1/auth/register
-POST   /api/v1/auth/logout
+The SQLite development database is built straight from the models, without Alembic, and existing tables are never altered. Delete `crm_dev.db` after you change a model.
 
-GET    /api/v1/contacts
-POST   /api/v1/contacts
-GET    /api/v1/contacts/{id}
-PATCH  /api/v1/contacts/{id}
-DELETE /api/v1/contacts/{id}
-PUT    /api/v1/contacts/{id}/restore
-GET    /api/v1/contacts/{id}/vcard
-GET    /api/v1/contacts/{id}/opportunities
+### PostgreSQL
 
-GET    /api/v1/leads
-POST   /api/v1/leads
-GET    /api/v1/leads/{id}
-PATCH  /api/v1/leads/{id}
-DELETE /api/v1/leads/{id}
-PUT    /api/v1/leads/{id}/restore
-POST   /api/v1/leads/{id}/convert
+```bash
+export DATABASE_URL=postgresql+asyncpg://user:pass@localhost/crm
+export JWT_SECRET=$(python -c "import secrets; print(secrets.token_urlsafe(48))")
 
-GET    /api/v1/accounts
-POST   /api/v1/accounts
-GET    /api/v1/accounts/{id}
-PATCH  /api/v1/accounts/{id}
-DELETE /api/v1/accounts/{id}
-PUT    /api/v1/accounts/{id}/restore
-POST   /api/v1/accounts/{id}/contacts/{contact_id}
-DELETE /api/v1/accounts/{id}/contacts/{contact_id}
-
-GET    /api/v1/opportunities
-GET    /api/v1/opportunities/dashboard
-POST   /api/v1/opportunities
-GET    /api/v1/opportunities/{id}
-PATCH  /api/v1/opportunities/{id}
-DELETE /api/v1/opportunities/{id}
-PUT    /api/v1/opportunities/{id}/restore
+alembic upgrade head
+uvicorn main:app
 ```
 
----
+## Tests
 
-## How Rails patterns translate to Python
-
-Every converted pattern has a comment in the code explaining what it replaces. A few examples:
-
-**ActiveRecord callbacks → SQLAlchemy events**
-```python
-# Rails: before_save :set_subscribed_users
-# Rails: after_create :log_activity
-
-@event.listens_for(Contact, "before_insert")
-def set_subscribed_users(mapper, connection, target):
-    ...
+```bash
+pip install -r requirements-dev.txt
+pytest tests/ -q
 ```
 
-**Rails scopes → class methods**
+The suite needs no database server. Each test gets its own in-memory SQLite database with foreign keys enforced.
+
+| File | What it covers |
+|---|---|
+| `test_accounts.py`, `test_contacts.py`, `test_leads.py`, `test_opportunities.py` | Create, read, update, delete, restore and search for each module, plus lead conversion and the pipeline dashboard |
+| `test_auth.py` | Registration, login, token checks, signing-key rules, CORS |
+| `test_authorization.py` | Two real users: who can see, change, link and restore what |
+| `test_regressions.py` | One test per defect found in the review |
+| `test_coverage_gaps.py` | Routes and list filters that no earlier test reached |
+| `test_query_counts.py` | SQL statements per request, and that the count does not grow with the data |
+| `test_migrations.py` | The migrations build the schema the models describe, and roll back cleanly |
+
+`scripts/smoke_test.py` is a separate end-to-end check. It runs the main flow (register, create, convert a lead, dashboard, delete and restore) against whatever `DATABASE_URL` points at, after `alembic upgrade head`. Use it to check a real database.
+
+## What is in it
+
+| Module | Features |
+|---|---|
+| Accounts | CRUD, soft delete and restore, link and unlink contacts, contact and opportunity counters |
+| Contacts | CRUD, soft delete and restore, business address, vCard export, text search |
+| Leads | CRUD, soft delete and restore, vCard export, conversion to a contact with an optional account and opportunity |
+| Opportunities | CRUD, soft delete and restore, stage filters, pipeline dashboard with weighted totals |
+| Auth | Register, login and logout with JWT bearer tokens and bcrypt password hashes |
+
+### Who can see what
+
+Fat Free CRM marks each record Public, Private or Shared. This port applies one rule everywhere: you can see a record if it is Public, if you created it, or if it is assigned to you. Anything else answers 404, so the API does not reveal that the record exists. The same rule covers editing, deleting, restoring, linking, and the related records embedded in a response.
+
+Shared records behave like Private ones here, because the per-user and per-group permissions table is not ported.
+
+### Endpoints
+
+35 under `/api/v1`, plus `GET /health`.
+
+```
+POST   /auth/register
+POST   /auth/login
+POST   /auth/logout
+
+GET    /accounts
+POST   /accounts
+GET    /accounts/{id}
+PATCH  /accounts/{id}
+DELETE /accounts/{id}
+PUT    /accounts/{id}/restore
+POST   /accounts/{id}/contacts/{contact_id}
+DELETE /accounts/{id}/contacts/{contact_id}
+
+GET    /contacts
+POST   /contacts
+GET    /contacts/{id}
+PATCH  /contacts/{id}
+DELETE /contacts/{id}
+PUT    /contacts/{id}/restore
+GET    /contacts/{id}/vcard
+GET    /contacts/{id}/opportunities
+
+GET    /leads
+POST   /leads
+GET    /leads/{id}
+PATCH  /leads/{id}
+DELETE /leads/{id}
+PUT    /leads/{id}/restore
+GET    /leads/{id}/vcard
+POST   /leads/{id}/convert
+
+GET    /opportunities
+POST   /opportunities
+GET    /opportunities/dashboard
+GET    /opportunities/settings/stages
+GET    /opportunities/{id}
+PATCH  /opportunities/{id}
+DELETE /opportunities/{id}
+PUT    /opportunities/{id}/restore
+```
+
+Errors always have the same shape: `{"error": "..."}`, with an added `"errors"` object of field messages when validation fails.
+
+Lead status, lead source and opportunity stage accept the default lists from Fat Free CRM's `config/settings.default.yml`. Fat Free CRM lets an administrator change those lists. Here they are fixed in code.
+
+The review changed the API in ways that would break a client written for the first version. The case study lists them.
+
+## How Rails patterns translate
+
+| Rails | Here |
+|---|---|
+| ActiveRecord models | SQLAlchemy 2.0 models, async sessions |
+| Devise sessions | JWT bearer tokens, bcrypt |
+| Strong parameters and model validations | Pydantic v2 schemas |
+| Scopes | Class methods that return a `select()` |
+| Callbacks | SQLAlchemy events |
+| Counter caches | Recounted from the join tables after each change |
+| `db/schema.rb` and migrations | Alembic |
+| RSpec and FactoryBot | pytest, httpx and payload helpers |
+
+A scope becomes a class method:
+
 ```python
 # Rails: scope :created_by, ->(user) { where(user_id: user.id) }
 
@@ -172,48 +185,49 @@ def scope_created_by(cls, user_id: int):
     return cls.scope_active().where(cls.user_id == user_id)
 ```
 
-**acts_as_paranoid → soft delete pattern**
-```python
-# Rails: acts_as_paranoid
-# Every delete sets deleted_at instead of removing the row.
-# Restore clears it. All queries filter deleted_at IS NULL by default.
+The access rule is one SQL condition, shared by every router:
 
-deleted_at: Mapped[Optional[datetime]] = mapped_column(
-    DateTime(timezone=True), nullable=True
-)
+```python
+def visible_to(model, user_id: int):
+    """SQL condition: this user may see (and so change) rows of `model`."""
+    return or_(
+        model.access == "Public",
+        model.user_id == user_id,
+        model.assigned_to == user_id,
+    )
 ```
 
-**Devise → JWT**
-```python
-# Rails: authenticate_user! (before_action, Devise)
-# FastAPI: Depends(get_current_user) on every protected router
+Every relationship is declared `lazy="raise"`, so code that touches a relationship it did not load raises an error instead of running an extra query.
 
-async def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
-    db: AsyncSession = Depends(get_db),
-) -> UserContext:
-    ...
+## Layout
+
+```
+main.py                 app, CORS, request ids, error handlers
+auth.py                 password hashing and JWT helpers
+database.py             engine, session, shared column helpers
+models/                 users, accounts, contacts, leads, opportunities, addresses
+schemas/                request and response models
+routers/                one router per module, shared rules in common.py
+migrations/             Alembic environment and revisions
+scripts/smoke_test.py   end-to-end check against a real database
+tests/                  142 tests
+docs/CASE_STUDY.md      the review, the fixes and the evidence
 ```
 
-**ActiveRecord validations → Pydantic v2**
-```python
-# Rails: validates :email, presence: true, uniqueness: true, format: { with: URI::MailTo::EMAIL_REGEXP }
+## What is not ported
 
-class ContactCreate(BaseModel):
-    email: EmailStr  # Pydantic validates format automatically
-    first_name: str = Field(..., min_length=1, max_length=64)
-```
+Campaigns, tasks, emails, comments, the activity timeline, the admin area, tags and custom fields are not here. Neither are Shared-record permissions, the stage-change notification email, or the newer social columns upstream added to contacts and leads.
 
----
+Logout only tells the client to drop its token. Tokens last 24 hours and there are no refresh tokens or server-side revocation. There is no rate limit on login.
 
-## What's not in this repo
+I have not run this port side by side with the Rails app. I matched its behaviour by reading the upstream source, and the tests here pin down what I understood that behaviour to be.
 
-This migration covers the four core CRM modules. The full Fat Free CRM also has campaigns, activities, tasks, calendar integration, and email — those aren't here. The auth layer uses JWT instead of Rails sessions; a production deployment would add refresh tokens and a Redis-backed token denylist for logout.
+## Credits
 
----
+[Fat Free CRM](https://github.com/fatfreecrm/fat_free_crm) is the work of its authors and contributors. This project borrows its data model and behaviour and none of its code.
 
-## Want this for your codebase?
+## Contact
 
-I migrate legacy Rails, PHP, and .NET codebases to modern stacks. Fast turnaround, clean output, documented conversions.
+I migrate legacy Rails, PHP and .NET codebases to modern stacks, and I write up what I verified and what I did not.
 
-📧 just1hassanhere@gmail.com
+just1hassanhere@gmail.com

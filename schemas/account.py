@@ -17,9 +17,12 @@
 
 from datetime import datetime
 from decimal import Decimal
+from datetime import date
 from typing import Annotated, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .common import Email, Latitude, Longitude, PatchModel, normalize_website
 
 
 # ---------------------------------------------------------------------------
@@ -45,7 +48,7 @@ class AccountBase(BaseModel):
     fax: Optional[str] = Field(None, max_length=32)
 
     # Rails: validates :email (loose regex, not strict RFC)
-    email: Optional[EmailStr] = None
+    email: Optional[Email] = None
 
     background_info: Optional[str] = Field(None, max_length=255)
 
@@ -65,8 +68,8 @@ class AccountBase(BaseModel):
 
     # Wikidata enrichment
     wikidata_id: Optional[str] = Field(None, max_length=64)
-    latitude: Optional[Decimal] = None
-    longitude: Optional[Decimal] = None
+    latitude: Optional[Latitude] = None
+    longitude: Optional[Longitude] = None
 
     # Rails: belongs_to :assignee, FK: assigned_to
     assigned_to: Optional[int] = Field(None, description="User ID of the assignee")
@@ -74,13 +77,7 @@ class AccountBase(BaseModel):
     @field_validator("website")
     @classmethod
     def validate_website(cls, v: Optional[str]) -> Optional[str]:
-        """
-        Rails: validates :website, format: { with: URI_REGEXP }, allow_blank: true
-        Loose URL validation — prefix with https:// if no scheme present.
-        """
-        if v and not v.startswith(("http://", "https://", "ftp://")):
-            return f"https://{v}"
-        return v
+        return normalize_website(v)
 
 
 # ---------------------------------------------------------------------------
@@ -88,17 +85,18 @@ class AccountBase(BaseModel):
 # Rails: AccountsController#create (strong_parameters / attr_accessible)
 # ---------------------------------------------------------------------------
 class AccountCreate(AccountBase):
-    """Schema for POST /accounts."""
-
-    # Rails: user_id is set from current_user in controller
-    user_id: Optional[int] = Field(None, description="Owner user ID (set server-side)")
+    """
+    Schema for POST /accounts.
+    Rails: user_id is set from current_user in the controller, so it is not
+    a field here; the router takes the owner from the login token.
+    """
 
 
 # ---------------------------------------------------------------------------
 # Update schema — all fields optional (PATCH semantics)
 # Rails: AccountsController#update with partial params
 # ---------------------------------------------------------------------------
-class AccountUpdate(BaseModel):
+class AccountUpdate(PatchModel):
     """Schema for PATCH /accounts/{id}. All fields optional."""
 
     name: Optional[str] = Field(None, min_length=1, max_length=64)
@@ -107,7 +105,7 @@ class AccountUpdate(BaseModel):
     toll_free_phone: Optional[str] = Field(None, max_length=32)
     phone: Optional[str] = Field(None, max_length=32)
     fax: Optional[str] = Field(None, max_length=32)
-    email: Optional[EmailStr] = None
+    email: Optional[Email] = None
     background_info: Optional[str] = Field(None, max_length=255)
     rating: Optional[Annotated[int, Field(ge=0, le=5)]] = None
     category: Optional[str] = Field(None, max_length=32)
@@ -119,9 +117,16 @@ class AccountUpdate(BaseModel):
     instagram: Optional[str] = Field(None, max_length=128)
     mastodon: Optional[str] = Field(None, max_length=128)
     wikidata_id: Optional[str] = Field(None, max_length=64)
-    latitude: Optional[Decimal] = None
-    longitude: Optional[Decimal] = None
+    latitude: Optional[Latitude] = None
+    longitude: Optional[Longitude] = None
     assigned_to: Optional[int] = None
+
+    not_nullable = frozenset({"name", "access", "rating"})
+
+    @field_validator("website")
+    @classmethod
+    def validate_website(cls, v: Optional[str]) -> Optional[str]:
+        return normalize_website(v)
 
 
 # ---------------------------------------------------------------------------
@@ -143,7 +148,7 @@ class AccountOpportunitySummary(BaseModel):
     name: str
     stage: Optional[str] = None
     amount: Optional[Decimal] = None
-    closes_on: Optional[str] = None
+    closes_on: Optional[date] = None
 
 
 # ---------------------------------------------------------------------------

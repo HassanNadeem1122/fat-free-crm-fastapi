@@ -24,14 +24,14 @@ class TestLeadList:
     async def test_list_leads_state_filter(self, client: AsyncClient, auth_headers: dict):
         """Rails: scope :state — filters by status array, handles 'other' as NULL"""
         await client.post(BASE, json=make_lead_payload(status="new"), headers=auth_headers)
-        await client.post(BASE, json=make_lead_payload(status="assigned"), headers=auth_headers)
+        await client.post(BASE, json=make_lead_payload(status="contacted"), headers=auth_headers)
         # NULL status
         payload_null = make_lead_payload()
         del payload_null["status"]
         await client.post(BASE, json=payload_null, headers=auth_headers)
 
         # Filter by specific state
-        resp = await client.get(f"{BASE}?state=new&state=assigned", headers=auth_headers)
+        resp = await client.get(f"{BASE}?state=new&state=contacted", headers=auth_headers)
         assert resp.status_code == 200
         assert len(resp.json()["items"]) == 2
 
@@ -50,13 +50,24 @@ class TestLeadCreate:
         assert resp.status_code == 201
         assert resp.json()["first_name"] == "John"
 
-    async def test_create_lead_with_comment(self, client: AsyncClient, auth_headers: dict):
-        """Rails: @lead.add_comment_by_user(params[:comment_body], current_user)"""
+    async def test_create_lead_with_comment_is_rejected(self, client: AsyncClient, auth_headers: dict):
+        """
+        Rails: @lead.add_comment_by_user(params[:comment_body], current_user)
+
+        Comments are not ported. This test used to assert a 201 and nothing
+        else, while the comment text was thrown away. The API now refuses
+        the request so the caller knows the comment was not saved.
+        """
         payload = make_lead_payload()
         payload["comment_body"] = "Call them tomorrow"
         resp = await client.post(BASE, json=payload, headers=auth_headers)
+        assert resp.status_code == 422
+        assert "comment_body" in resp.json()["errors"]
+
+        # A blank comment is the same as no comment.
+        payload["comment_body"] = "  "
+        resp = await client.post(BASE, json=payload, headers=auth_headers)
         assert resp.status_code == 201
-        # Comment processing verified via side-effects or mocked in actual implementation.
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local development database (see database.py)
+*.db
+*.db-journal
+*.sqlite3
+
+# Secrets and local settings
+.env
+.env.*
+!.env.example

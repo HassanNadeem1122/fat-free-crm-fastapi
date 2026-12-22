@@ -9,12 +9,22 @@
 #   DELETE /users/sign_out  → POST /api/v1/auth/logout  (client deletes token)
 # ---------------------------------------------------------------------------
 
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from auth import create_access_token, hash_password, verify_password
+from auth import (
+    DUMMY_PASSWORD_HASH,
+    MAX_PASSWORD_BYTES,
+    MIN_PASSWORD_LENGTH,
+    create_access_token,
+    hash_password,
+    verify_password,
+)
 from database import get_db
 from models.user import User
 
@@ -35,10 +45,24 @@ class LoginRequest(BaseModel):
 
 
 class RegisterRequest(BaseModel):
-    email: EmailStr
-    password: str
-    first_name: str | None = None
-    last_name: str | None = None
+    """
+    Rails: params.require(:user).permit(:email, :password, ...)
+    Only these four fields are read. `admin` and `active` cannot be set here.
+    """
+    model_config = ConfigDict(extra="ignore")
+
+    email: EmailStr = Field(..., max_length=254)
+    # Rails: Devise config.password_length = 8..128 (bcrypt reads 72 bytes at most)
+    password: str = Field(..., min_length=MIN_PASSWORD_LENGTH)
+    first_name: str | None = Field(None, max_length=64)
+    last_name: str | None = Field(None, max_length=64)
+
+    @field_validator("password")
+    @classmethod
+    def password_fits_bcrypt(cls, v: str) -> str:
+        if len(v.encode("utf-8")) > MAX_PASSWORD_BYTES:
+            raise ValueError(f"Password must be at most {MAX_PASSWORD_BYTES} bytes")
+        return v
 
 
 class TokenResponse(BaseModel):
@@ -61,14 +85,23 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
     result = await db.execute(
         select(User).where(
             User.email == body.email.lower(),
-            User.active == True,
-            User.deleted_at == None,
+            User.active.is_(True),
+            User.deleted_at.is_(None),
         )
     )
     user = result.scalar_one_or_none()
 
     # Rails: user&.valid_password?(params[:user][:password])
-    if not user or not verify_password(body.password, user.hashed_password):
+    # Always run one bcrypt check, so an unknown email takes as long to
+    # reject as a wrong password and cannot be told apart by timing.
+    # bcrypt is slow on purpose. It runs in a worker thread so the event loop
+    # keeps serving other requests while it works.
+    password_ok = await asyncio.to_thread(
+        verify_password,
+        body.password,
+        user.hashed_password if user else DUMMY_PASSWORD_HASH,
+    )
+    if not user or not password_ok:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
@@ -99,18 +132,30 @@ async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
     )
     if existing.scalar_one_or_none():
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail={"errors": {"email": ["has already been taken"]}},
         )
 
+    # Hashed in a worker thread for the same reason as the check in login.
+    hashed_password = await asyncio.to_thread(hash_password, body.password)
+
     user = User(
         email=body.email.lower(),
-        hashed_password=hash_password(body.password),
+        hashed_password=hashed_password,
         first_name=body.first_name,
         last_name=body.last_name,
     )
     db.add(user)
-    await db.flush()  # Get user.id before commit
+    try:
+        await db.flush()  # Get user.id before commit
+    except IntegrityError:
+        # Two registrations for the same email at the same moment: the
+        # check above passed for both, the unique index stops the second.
+        await db.rollback()
+        raise HTTPException(
+            status_code=422,
+            detail={"errors": {"email": ["has already been taken"]}},
+        )
 
     token = create_access_token(
         user_id=user.id,
@@ -123,8 +168,8 @@ async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
 # ---------------------------------------------------------------------------
 # POST /api/v1/auth/logout
 # Rails: Devise::SessionsController#destroy (DELETE /users/sign_out)
-# JWT is stateless — client just discards the token.
-# For server-side invalidation, add a token denylist (Redis recommended).
+# JWT is stateless — client just discards the token. The token itself stays
+# valid until it expires (24 hours); there is no server-side denylist.
 # ---------------------------------------------------------------------------
 @router.post("/logout")
 async def logout():

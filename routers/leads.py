@@ -5,36 +5,37 @@
 #
 # Rails → FastAPI endpoint mapping:
 #   GET    /leads              → index  (paginated + state filter)
-#   GET    /leads/:id          → show   (with vCard export)
-#   POST   /leads              → create (with comment_body + permissions)
+#   GET    /leads/:id          → show
+#   GET    /leads/:id/vcard    → show, format.vcf
+#   POST   /leads              → create
 #   PATCH  /leads/:id          → update
 #   DELETE /leads/:id          → destroy (soft-delete + nullify contact.lead_id)
 #   PUT    /leads/:id/restore  → restore
 #   POST   /leads/:id/convert  → convert (Rails #convert action)
 #
 # Rails patterns preserved:
-#   before_action :get_data_for_sidebar → sidebar data
 #   save_with_permissions(params.permit!) → access + user_id from JWT
-#   @lead.add_comment_by_user(body, user) → comment_body in create
-#   called_from_index_page?              → managed client-side in SPA
 #   @lead.status = :converted           → Lead.mark_as_converted()
 #   has_one :contact, dependent: :nullify → nullify on delete
 #   scope :state (filters + 'other'=NULL) → state= query param
 #   autocomplete :account, :name         → GET /accounts?q= endpoint serves this
+#
+# Not ported: @lead.add_comment_by_user (comments), the activity timeline.
 # ---------------------------------------------------------------------------
 
 import math
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
-from models.account import Account, AccountContact, AccountOpportunity
-from models.contact import Contact, ContactOpportunity
-from models.lead import Lead, LeadStatus
+from models.account import Account
+from models.contact import Contact
+from models.lead import Lead
 from models.opportunity import Opportunity
+from schemas.contact import ContactResponse
 from schemas.lead import (
     LeadConvert,
     LeadCreate,
@@ -42,12 +43,29 @@ from schemas.lead import (
     LeadResponse,
     LeadUpdate,
 )
-from schemas.contact import ContactResponse
+from .common import (
+    DEFAULT_PER_PAGE,
+    MAX_PER_PAGE,
+    MAX_SEARCH_LENGTH,
+    build_vcard,
+    copy_business_address,
+    count_rows,
+    ensure_users_exist,
+    get_deleted_or_404,
+    get_visible_or_404,
+    link_opportunity_contact,
+    live_and_visible,
+    load_options,
+    replace_business_address,
+    require_visible,
+    set_contact_account,
+    set_opportunity_account,
+    vcard_escape,
+    vcard_filename_header,
+)
 from .dependencies import get_current_user, UserContext
 
 router = APIRouter(prefix="/leads", tags=["leads"])
-
-DEFAULT_PER_PAGE = 20
 
 
 # ---------------------------------------------------------------------------
@@ -57,8 +75,8 @@ DEFAULT_PER_PAGE = 20
 @router.get("", response_model=LeadList)
 async def list_leads(
     page: int = Query(default=1, ge=1),
-    per_page: int = Query(default=DEFAULT_PER_PAGE, ge=1, le=100),
-    q: Optional[str] = Query(default=None, description="Text search"),
+    per_page: int = Query(default=DEFAULT_PER_PAGE, ge=1, le=MAX_PER_PAGE),
+    q: Optional[str] = Query(default=None, max_length=MAX_SEARCH_LENGTH, description="Text search (name, company, email)"),
     # Rails: scope :state → status filter
     state: Optional[List[str]] = Query(
         default=None,
@@ -77,18 +95,20 @@ async def list_leads(
       - Text search across first_name, last_name, company, email
       - State filter (maps Rails scope :state with 'other' = NULL)
       - Pagination
+
+    Every filter narrows the same query. (The first version rebuilt the
+    query when `state` was given, which silently dropped `q`.)
     """
-    stmt = Lead.scope_active()
+    stmt = select(Lead).where(live_and_visible(Lead, current_user.user_id))
 
     if q:
-        stmt = Lead.scope_text_search(q)
+        stmt = stmt.where(Lead.text_search_clause(q))
 
     if state:
         # Rails: scope :state — 'other' maps to NULL status
         include_null = "other" in state
         status_filters = [s for s in state if s != "other"]
-        if status_filters or include_null:
-            stmt = Lead.scope_state(status_filters, include_null=include_null)
+        stmt = stmt.where(Lead.state_clause(status_filters, include_null=include_null))
 
     if assigned_to:
         stmt = stmt.where(Lead.assigned_to == assigned_to)
@@ -97,26 +117,18 @@ async def list_leads(
     if campaign_id:
         stmt = stmt.where(Lead.campaign_id == campaign_id)
 
-    stmt = _apply_visibility_scope(stmt, current_user.user_id)
+    total = await count_rows(db, stmt)
 
-    # Count
-    count_stmt = select(func.count()).select_from(stmt.subquery())
-    total = (await db.execute(count_stmt)).scalar_one()
-
-    # Paginate
-    offset = (page - 1) * per_page
     stmt = (
-        stmt
-        .order_by(Lead.last_name, Lead.first_name)
-        .offset(offset)
+        stmt.order_by(Lead.last_name, Lead.first_name, Lead.id)
+        .offset((page - 1) * per_page)
         .limit(per_page)
+        .options(*load_options(Lead, current_user.user_id))
     )
-
-    result = await db.execute(stmt)
-    leads = result.scalars().unique().all()
+    leads = (await db.execute(stmt)).scalars().all()
 
     return LeadList(
-        items=[LeadResponse.model_validate(l) for l in leads],
+        items=[LeadResponse.model_validate(lead) for lead in leads],
         total=total,
         page=page,
         per_page=per_page,
@@ -134,11 +146,8 @@ async def get_lead(
     db: AsyncSession = Depends(get_db),
     current_user: UserContext = Depends(get_current_user),
 ):
-    """
-    Rails: LeadsController#show
-    Rails: @timeline = timeline(@lead) — activity log (simplified).
-    """
-    lead = await _get_lead_or_404(lead_id, db, current_user)
+    """Rails: LeadsController#show"""
+    lead = await get_visible_or_404(db, Lead, lead_id, current_user)
     return LeadResponse.model_validate(lead)
 
 
@@ -153,14 +162,11 @@ async def export_lead_vcard(
     current_user: UserContext = Depends(get_current_user),
 ):
     """Rails: LeadsController#show format.vcf block."""
-    lead = await _get_lead_or_404(lead_id, db, current_user)
-    vcard = _build_lead_vcard(lead)
+    lead = await get_visible_or_404(db, Lead, lead_id, current_user)
     return Response(
-        content=vcard,
+        content=_build_lead_vcard(lead),
         media_type="text/x-vcard",
-        headers={
-            "Content-Disposition": f'attachment; filename="{lead.full_name}.vcf"'
-        },
+        headers={"Content-Disposition": vcard_filename_header(lead.full_name)},
     )
 
 
@@ -177,23 +183,23 @@ async def create_lead(
     """
     Rails: LeadsController#create
     Rails: @lead.save_with_permissions(params.permit!)
-    Rails: @lead.add_comment_by_user(@comment_body, current_user)
-      → comment_body stored for now; full comment model would persist to DB.
-    """
-    comment_body = payload.comment_body
-    data = payload.model_dump(exclude={"user_id", "business_address", "comment_body"})
-    lead = Lead(**data, user_id=current_user.user_id)
 
+    Rails also stores params[:comment_body] as a comment. Comments are not
+    ported, so a request that carries one is rejected by the schema.
+    """
+    await ensure_users_exist(db, assigned_to=payload.assigned_to)
+
+    data = payload.model_dump(exclude={"business_address", "comment_body"})
+    lead = Lead(**data, user_id=current_user.user_id)
     db.add(lead)
     await db.flush()
 
-    # Rails: @lead.add_comment_by_user(@comment_body, current_user)
-    # TODO: persist comment to comments table when Comment model is added
-    if comment_body:
-        pass  # Placeholder — extend with Comment model
+    # Rails: accepts_nested_attributes_for :business_address
+    if payload.business_address is not None:
+        await replace_business_address(db, lead, payload.business_address)
 
     await db.commit()
-    await db.refresh(lead)
+    lead = await get_visible_or_404(db, Lead, lead.id, current_user)
     return LeadResponse.model_validate(lead)
 
 
@@ -209,14 +215,18 @@ async def update_lead(
     current_user: UserContext = Depends(get_current_user),
 ):
     """Rails: LeadsController#update"""
-    lead = await _get_lead_or_404(lead_id, db, current_user)
+    lead = await get_visible_or_404(db, Lead, lead_id, current_user)
 
-    update_data = payload.model_dump(exclude_none=True, exclude={"business_address"})
+    update_data = payload.model_dump(exclude_unset=True, exclude={"business_address"})
+    await ensure_users_exist(db, assigned_to=update_data.get("assigned_to"))
     for field, value in update_data.items():
         setattr(lead, field, value)
 
+    if "business_address" in payload.model_fields_set:
+        await replace_business_address(db, lead, payload.business_address)
+
     await db.commit()
-    await db.refresh(lead)
+    lead = await get_visible_or_404(db, Lead, lead_id, current_user)
     return LeadResponse.model_validate(lead)
 
 
@@ -236,11 +246,17 @@ async def delete_lead(
       → sets contact.lead_id = NULL on lead deletion (not cascade delete!)
     Rails: acts_as_paranoid sets deleted_at.
     """
-    lead = await _get_lead_or_404(lead_id, db, current_user)
+    lead = await get_visible_or_404(db, Lead, lead_id, current_user)
 
-    # Rails: dependent: :nullify — contact keeps its data, just loses lead reference
-    if lead.contact:
-        lead.contact.lead_id = None
+    # Rails: dependent: :nullify — the contact keeps its data and loses only
+    # the reference. Done as one UPDATE so it also reaches a contact the
+    # caller cannot see.
+    await db.execute(
+        update(Contact)
+        .where(Contact.lead_id == lead.id)
+        .values(lead_id=None, updated_at=Contact.updated_at)
+        .execution_options(synchronize_session=False)
+    )
 
     lead.soft_delete()
     await db.commit()
@@ -256,13 +272,10 @@ async def restore_lead(
     current_user: UserContext = Depends(get_current_user),
 ):
     """Rails: lead.restore! (acts_as_paranoid)"""
-    result = await db.execute(select(Lead).where(Lead.id == lead_id))
-    lead = result.scalar_one_or_none()
-    if not lead:
-        raise HTTPException(status_code=404, detail="Lead not found")
+    lead = await get_deleted_or_404(db, Lead, lead_id, current_user)
     lead.restore()
     await db.commit()
-    await db.refresh(lead)
+    lead = await get_visible_or_404(db, Lead, lead_id, current_user)
     return LeadResponse.model_validate(lead)
 
 
@@ -279,7 +292,7 @@ async def convert_lead(
 ):
     """
     Rails: LeadsController#convert
-    The most complex Lead action. Preserved exactly:
+    The most involved Lead action.
 
     Rails flow:
       1. Load lead (must not be already converted)
@@ -289,16 +302,25 @@ async def convert_lead(
       5. Set lead.status = :converted
       6. Save all with permissions
 
+    Everything is checked first and written in one transaction, so a
+    rejected request leaves no half-made contact behind.
+
     Returns: the newly created Contact.
     """
-    lead = await _get_lead_or_404(lead_id, db, current_user)
+    lead = await get_visible_or_404(db, Lead, lead_id, current_user)
 
     # Rails: guard — cannot convert an already-converted lead
     if lead.is_converted:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail="Lead is already converted",
         )
+
+    # Checks before any write.
+    assigned_to = payload.contact_assigned_to or lead.assigned_to
+    await ensure_users_exist(db, contact_assigned_to=payload.contact_assigned_to)
+    if payload.account and payload.account.id is not None:
+        await require_visible(db, Account, payload.account.id, current_user)
 
     # -------------------------------------------------------------------------
     # Step 1: Create Contact from Lead fields
@@ -310,7 +332,7 @@ async def convert_lead(
         first_name=lead.first_name,
         last_name=lead.last_name,
         access=payload.contact_access,
-        assigned_to=payload.contact_assigned_to or lead.assigned_to,
+        assigned_to=assigned_to,
         title=lead.title,
         source=lead.source,
         email=lead.email,
@@ -327,97 +349,56 @@ async def convert_lead(
     db.add(contact)
     await db.flush()  # Get contact.id
 
+    # Rails: the lead's business address moves to the contact
+    await copy_business_address(db, lead, contact)
+
     # -------------------------------------------------------------------------
     # Step 2: Handle Account (create new or link existing)
     # Rails: params[:account] in convert action
     # -------------------------------------------------------------------------
-    resolved_account_id: Optional[int] = None
+    account_id: Optional[int] = None
 
     if payload.account:
-        acct_payload = payload.account
-        if acct_payload.id:
-            # Rails: link to existing account
-            acct_result = await db.execute(
-                select(Account).where(
-                    Account.id == acct_payload.id,
-                    Account.deleted_at.is_(None),
-                )
-            )
-            existing_acct = acct_result.scalar_one_or_none()
-            if not existing_acct:
-                raise HTTPException(status_code=404, detail="Account not found")
-            resolved_account_id = existing_acct.id
-        elif acct_payload.name:
-            # Rails: create new account
-            new_acct = Account(
-                name=acct_payload.name,
-                access=acct_payload.access,
+        if payload.account.id is not None:
+            # Rails: link to existing account (checked above)
+            account_id = payload.account.id
+        else:
+            # Rails: create new account, inheriting the lead's phone
+            new_account = Account(
+                name=payload.account.name,
+                access=payload.account.access,
                 user_id=current_user.user_id,
-                # Inherit company info from lead
                 phone=lead.phone,
             )
-            db.add(new_acct)
+            db.add(new_account)
             await db.flush()
-            resolved_account_id = new_acct.id
-            new_acct.contacts_count = 1
-            new_acct.opportunities_count = 0
+            account_id = new_account.id
 
-        if resolved_account_id:
-            # Link contact to account via join table
-            acct_contact_join = AccountContact(
-                account_id=resolved_account_id,
-                contact_id=contact.id,
-            )
-            db.add(acct_contact_join)
+        # Link contact to account via join table (+ counter_cache)
+        await set_contact_account(db, contact.id, account_id)
 
     # -------------------------------------------------------------------------
     # Step 3: Create Opportunity (optional)
     # Rails: params[:opportunity] in convert action
     # -------------------------------------------------------------------------
     if payload.opportunity:
-        opp_payload = payload.opportunity
-        from decimal import Decimal
-        import datetime
-
-        closes_on = None
-        if opp_payload.closes_on:
-            closes_on = datetime.date.fromisoformat(opp_payload.closes_on)
-
         opportunity = Opportunity(
             user_id=current_user.user_id,
-            name=opp_payload.name,
-            stage=opp_payload.stage or "prospecting",
-            probability=opp_payload.probability,
-            amount=Decimal(str(opp_payload.amount)) if opp_payload.amount else None,
-            closes_on=closes_on,
+            name=payload.opportunity.name,
+            stage=payload.opportunity.stage,
+            probability=payload.opportunity.probability,
+            amount=payload.opportunity.amount,
+            closes_on=payload.opportunity.closes_on,
             access=payload.contact_access,
             campaign_id=lead.campaign_id,
         )
         db.add(opportunity)
         await db.flush()
 
-        # Link opportunity → contact
-        co_join = ContactOpportunity(
-            contact_id=contact.id,
-            opportunity_id=opportunity.id,
-        )
-        db.add(co_join)
-
-        # Link opportunity → account
-        if resolved_account_id:
-            ao_join = AccountOpportunity(
-                account_id=resolved_account_id,
-                opportunity_id=opportunity.id,
-            )
-            db.add(ao_join)
-
-            # Rails: counter_cache on account.opportunities_count
-            acct_result = await db.execute(
-                select(Account).where(Account.id == resolved_account_id)
-            )
-            acct = acct_result.scalar_one_or_none()
-            if acct:
-                acct.opportunities_count = (acct.opportunities_count or 0) + 1
+        # Link opportunity → contact, and → account (+ counter_cache)
+        await link_opportunity_contact(db, opportunity.id, contact.id)
+        if account_id is not None:
+            await set_opportunity_account(db, opportunity.id, account_id)
 
     # -------------------------------------------------------------------------
     # Step 4: Mark lead as converted
@@ -426,7 +407,7 @@ async def convert_lead(
     lead.mark_as_converted()
 
     await db.commit()
-    await db.refresh(contact)
+    contact = await get_visible_or_404(db, Contact, contact.id, current_user)
     return ContactResponse.model_validate(contact)
 
 
@@ -434,47 +415,15 @@ async def convert_lead(
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _apply_visibility_scope(stmt, user_id: int):
-    """Rails: EntitiesController visibility scoping."""
-    return stmt.where(
-        or_(
-            Lead.access == "Public",
-            Lead.user_id == user_id,
-            Lead.assigned_to == user_id,
-        )
-    )
-
-
-async def _get_lead_or_404(
-    lead_id: int, db: AsyncSession, current_user: UserContext
-) -> Lead:
-    """Rails: @lead = Lead.my(current_user).find(params[:id])"""
-    stmt = Lead.scope_active().where(Lead.id == lead_id)
-    stmt = _apply_visibility_scope(stmt, current_user.user_id)
-    result = await db.execute(stmt)
-    lead = result.scalar_one_or_none()
-    if not lead:
-        raise HTTPException(status_code=404, detail="Lead not found")
-    return lead
-
-
 def _build_lead_vcard(lead: Lead) -> str:
     """Rails: helpers.vcard_for(@lead) — vCard 3.0 for lead export."""
-    lines = [
-        "BEGIN:VCARD",
-        "VERSION:3.0",
-        f"FN:{lead.full_name}",
-        f"N:{lead.last_name};{lead.first_name};;;",
-    ]
-    if lead.email:
-        lines.append(f"EMAIL:{lead.email}")
-    if lead.phone:
-        lines.append(f"TEL;TYPE=work:{lead.phone}")
-    if lead.mobile:
-        lines.append(f"TEL;TYPE=cell:{lead.mobile}")
-    if lead.title:
-        lines.append(f"TITLE:{lead.title}")
-    if lead.company:
-        lines.append(f"ORG:{lead.company}")
-    lines.append("END:VCARD")
-    return "\r\n".join(lines)
+    e = vcard_escape
+    return build_vcard([
+        ("FN", e(lead.full_name)),
+        ("N", f"{e(lead.last_name)};{e(lead.first_name)};;;"),
+        ("EMAIL", lead.email and e(lead.email)),
+        ("TEL;TYPE=work", lead.phone and e(lead.phone)),
+        ("TEL;TYPE=cell", lead.mobile and e(lead.mobile)),
+        ("TITLE", lead.title and e(lead.title)),
+        ("ORG", lead.company and e(lead.company)),
+    ])

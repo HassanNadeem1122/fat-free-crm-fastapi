@@ -5,26 +5,30 @@
 #
 # Rails → SQLAlchemy pattern map:
 #   belongs_to :user, optional: true           → nullable FK
-#   belongs_to :campaign, optional: true       → nullable FK
+#   belongs_to :campaign, optional: true       → plain integer (campaigns are not ported)
 #   belongs_to :assignee, FK: assigned_to      → nullable FK to users
 #   has_one :account_opportunity               → one join record
 #   has_one :account, through: ao             → via secondary join
 #   has_many :contact_opportunities           → join table
 #   has_many :contacts, through: co           → secondary join
-#   has_many :tasks, as: :asset             → polymorphic
-#   has_many :emails, as: :mediator          → polymorphic
 #   serialize :subscribed_users              → JSON Text
 #   scope :state (stage IN or NULL)          → classmethod
 #   scope :won / :lost / :not_lost / :pipeline → classmethods
 #   scope :unassigned                       → assigned_to IS NULL
-#   scope :weighted_sort (amount*probability) → classmethod with label_column
+#   scope :weighted_sort (amount*probability) → weighted_amount property
 #   scope :text_search (name LIKE or id =)  → classmethod
 #   scope :visible_on_dashboard             → classmethod with user scoping
-#   OpportunityObserver callbacks           → SQLAlchemy events
+#   OpportunityObserver#after_create        → after_insert event
 #   deleted_at (acts_as_paranoid)          → nullable DateTime
 #   amount / discount: decimal(12,2)       → Numeric(12,2)
 #   probability: integer (0-100)           → validated in schema
 #   stage: from Setting.unroll(:opportunity_stage) → OpportunityStage enum
+#
+# Not ported: campaigns (campaign_id is a plain integer), tasks, emails,
+# comments, contact_opportunities.role, and the stage-change notification
+# email sent by OpportunityObserver#before_update.
+#
+# Loading: every relationship is lazy="raise"; see models/account.py.
 # ---------------------------------------------------------------------------
 
 from __future__ import annotations
@@ -36,8 +40,6 @@ from enum import Enum
 from typing import TYPE_CHECKING, List, Optional
 
 from sqlalchemy import (
-    BigInteger,
-    Boolean,
     Date,
     DateTime,
     ForeignKey,
@@ -49,15 +51,14 @@ from sqlalchemy import (
     func,
     or_,
     select,
-    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from database import Base
+from database import LIKE_ESCAPE, Base, BigIntPK, like_contains, utcnow
 
 if TYPE_CHECKING:
-    from .contact import Contact, ContactOpportunity
     from .account import Account, AccountOpportunity
+    from .contact import Contact, ContactOpportunity
 
 
 # ---------------------------------------------------------------------------
@@ -65,20 +66,17 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 class OpportunityStage(str, Enum):
     """
-    Rails: opportunity stage values from Setting.unroll(:opportunity_stage).
-    Fat Free CRM ships these defaults in config/settings.yml.
+    Rails: Setting.unroll(:opportunity_stage).
+    The values are the defaults in upstream's config/settings.default.yml
+    (checked against commit 6ac8d4f; tests/test_regressions.py pins them).
     Stored as String(32); won/lost have special business logic.
     """
     PROSPECTING = "prospecting"
     ANALYSIS = "analysis"
-    NEEDS_ANALYSIS = "needs_analysis"
-    VALUE_PROPOSITION = "value_proposition"
-    ID_DECISION_MAKERS = "id_decision_makers"
-    PERCEPTION_ANALYSIS = "perception_analysis"
+    PRESENTATION = "presentation"
     PROPOSAL = "proposal"
     NEGOTIATION = "negotiation"
-    REVIEW = "review"
-    DELIVERY = "delivery"
+    FINAL_REVIEW = "final_review"
     # Terminal stages — used in scopes :won, :lost
     WON = "won"
     LOST = "lost"
@@ -108,7 +106,7 @@ class Opportunity(Base):
     # -------------------------------------------------------------------------
     # Primary key
     # -------------------------------------------------------------------------
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
 
     # -------------------------------------------------------------------------
     # Foreign keys
@@ -116,9 +114,8 @@ class Opportunity(Base):
     user_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), index=True
     )
-    campaign_id: Mapped[Optional[int]] = mapped_column(
-        Integer  # campaign_id — FK omitted: campaigns table not in migration scope, index=True
-    )
+    # No foreign key: the campaigns table is outside the ported modules.
+    campaign_id: Mapped[Optional[int]] = mapped_column(Integer, index=True)
     assigned_to: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), index=True
     )
@@ -183,21 +180,24 @@ class Opportunity(Base):
     # Rails: has_one :account_opportunity, dependent: :destroy
     account_opportunity: Mapped[Optional["AccountOpportunity"]] = relationship(
         "AccountOpportunity",
+        primaryjoin="and_(Opportunity.id == AccountOpportunity.opportunity_id, AccountOpportunity.deleted_at.is_(None))",
         foreign_keys="[AccountOpportunity.opportunity_id]",
         cascade="all, delete-orphan",
         uselist=False,
-        lazy="selectin",
+        lazy="raise",
     )
 
     # Rails: has_one :account, through: :account_opportunity
-    account = relationship(
+    # The join filters deleted_at so a soft-deleted link (possible in data
+    # imported from Rails) can never stand in for the live one.
+    account: Mapped[Optional["Account"]] = relationship(
         "Account",
         secondary="account_opportunities",
-        primaryjoin="Opportunity.id == AccountOpportunity.opportunity_id",
+        primaryjoin="and_(Opportunity.id == AccountOpportunity.opportunity_id, AccountOpportunity.deleted_at.is_(None))",
         secondaryjoin="Account.id == AccountOpportunity.account_id",
         viewonly=True,
         uselist=False,
-        lazy="selectin",
+        lazy="raise",
     )
 
     # Rails: has_many :contact_opportunities, dependent: :destroy
@@ -205,18 +205,18 @@ class Opportunity(Base):
         "ContactOpportunity",
         foreign_keys="[ContactOpportunity.opportunity_id]",
         cascade="all, delete-orphan",
-        lazy="selectin",
+        lazy="raise",
     )
 
     # Rails: has_many :contacts, -> { order("id DESC").distinct }, through: co
     contacts: Mapped[List["Contact"]] = relationship(
         "Contact",
         secondary="contact_opportunities",
-        primaryjoin="Opportunity.id == ContactOpportunity.opportunity_id",
+        primaryjoin="and_(Opportunity.id == ContactOpportunity.opportunity_id, ContactOpportunity.deleted_at.is_(None))",
         secondaryjoin="Contact.id == ContactOpportunity.contact_id",
         order_by="Contact.id.desc()",
         viewonly=True,
-        lazy="selectin",
+        lazy="raise",
     )
 
     # =========================================================================
@@ -272,7 +272,7 @@ class Opportunity(Base):
 
     def soft_delete(self) -> None:
         """Rails: opportunity.destroy → sets deleted_at"""
-        self.deleted_at = datetime.utcnow()
+        self.deleted_at = utcnow()
 
     def restore(self) -> None:
         """Rails: opportunity.restore!"""
@@ -300,18 +300,35 @@ class Opportunity(Base):
         return select(cls).where(cls.deleted_at.is_(None))
 
     @classmethod
-    def scope_state(cls, filters: list, include_null: bool = False):
+    def state_clause(cls, filters: list, include_null: bool = False):
         """
         Rails: scope :state, lambda { |filters|
           where('stage IN (?)' + (filters.delete('other') ?
             ' OR stage IS NULL' : ''), filters)
         }
         include_null=True corresponds to 'other' being in the filters list.
+        Returned as a bare condition so it combines with other filters.
         """
-        stmt = cls.scope_active()
         if include_null:
-            return stmt.where(or_(cls.stage.in_(filters), cls.stage.is_(None)))
-        return stmt.where(cls.stage.in_(filters))
+            return or_(cls.stage.in_(filters), cls.stage.is_(None))
+        return cls.stage.in_(filters)
+
+    @classmethod
+    def scope_state(cls, filters: list, include_null: bool = False):
+        """Rails: Opportunity.state(filters)"""
+        return cls.scope_active().where(cls.state_clause(filters, include_null))
+
+    @classmethod
+    def pipeline_clause(cls):
+        """
+        Rails: scope :pipeline, -> {
+          where("stage IS NULL OR (stage != 'won' AND stage != 'lost')")
+        }
+        """
+        return or_(
+            cls.stage.is_(None),
+            (cls.stage != OpportunityStage.WON) & (cls.stage != OpportunityStage.LOST),
+        )
 
     @classmethod
     def scope_won(cls):
@@ -330,18 +347,8 @@ class Opportunity(Base):
 
     @classmethod
     def scope_pipeline(cls):
-        """
-        Rails: scope :pipeline, -> {
-          where("stage IS NULL OR (stage != 'won' AND stage != 'lost')")
-        }
-        Active opportunities that are neither won nor lost.
-        """
-        return cls.scope_active().where(
-            or_(
-                cls.stage.is_(None),
-                (cls.stage != OpportunityStage.WON) & (cls.stage != OpportunityStage.LOST),
-            )
-        )
+        """Active opportunities that are neither won nor lost."""
+        return cls.scope_active().where(cls.pipeline_clause())
 
     @classmethod
     def scope_unassigned(cls):
@@ -359,7 +366,7 @@ class Opportunity(Base):
         return cls.scope_active().where(cls.assigned_to == user_id)
 
     @classmethod
-    def scope_text_search(cls, query: str):
+    def text_search_clause(cls, query: str):
         """
         Rails: scope :text_search, lambda { |query|
           if query.match?(/\\A\\d+\\z/)
@@ -369,18 +376,20 @@ class Opportunity(Base):
             ransack('name_cont' => query).result
           end
         }
-        Preserved: numeric queries also match by ID.
+        Preserved: numeric queries also match by ID. % and _ are literal.
+        Returned as a bare condition so it combines with other filters.
         """
-        stmt = cls.scope_active()
-        if query.isdigit():
-            # Numeric query: search by name OR exact id match
-            return stmt.where(
-                or_(
-                    cls.name.ilike(f"%{query}%"),
-                    cls.id == int(query),
-                )
-            )
-        return stmt.where(cls.name.ilike(f"%{query}%"))
+        by_name = cls.name.ilike(like_contains(query), escape=LIKE_ESCAPE)
+        # isascii() keeps out digits such as "²" that isdigit() accepts and
+        # int() rejects; the length guard keeps the id inside a bigint.
+        if query.isascii() and query.isdigit() and len(query) <= 18:
+            return or_(by_name, cls.id == int(query))
+        return by_name
+
+    @classmethod
+    def scope_text_search(cls, query: str):
+        """Rails: Opportunity.text_search(query)"""
+        return cls.scope_active().where(cls.text_search_clause(query))
 
     @classmethod
     def scope_visible_on_dashboard(cls, user_id: int):
@@ -392,11 +401,7 @@ class Opportunity(Base):
         """
         return cls.scope_active().where(
             or_(cls.user_id == user_id, cls.assigned_to == user_id),
-            or_(
-                cls.stage.is_(None),
-                (cls.stage != OpportunityStage.WON)
-                & (cls.stage != OpportunityStage.LOST),
-            ),
+            cls.pipeline_clause(),
         )
 
     @classmethod
@@ -427,14 +432,3 @@ def opportunity_after_insert(mapper, connection, target: Opportunity):
             .where(Opportunity.__table__.c.id == target.id)
             .values(subscribed_users=json.dumps([target.user_id]))
         )
-
-
-@event.listens_for(Opportunity, "before_update")
-def opportunity_before_update(mapper, connection, target: Opportunity):
-    """
-    Rails: OpportunityObserver#before_update
-    Audit trail / stage-change notifications would be added here.
-    In Rails this observer sends email notifications when stage changes.
-    Implement email/webhook dispatch here as needed.
-    """
-    pass  # Extend: detect stage changes, trigger notifications

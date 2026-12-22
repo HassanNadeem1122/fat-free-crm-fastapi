@@ -12,17 +12,18 @@
 #   has_one :account, through: :account_contact  → relationship via secondary
 #   has_many :contact_opportunities             → relationship + cascade
 #   has_many :opportunities, through: co         → secondary relationship
-#   has_many :tasks, as: :asset                 → polymorphic (simplified here)
 #   has_one :business_address, where(type=Biz)  → primaryjoin filtered rel
-#   has_many :addresses                         → polymorphic relationship
-#   has_many :emails, as: :mediator             → polymorphic relationship
-#   delegate :campaign, to: :lead               → Python property
 #   serialize :subscribed_users, type: Array    → JSON Text column
 #   scope :created_by                           → classmethod with Select
 #   scope :assigned_to                          → classmethod with Select
 #   scope :text_search (Arel query)             → ILIKE on first/last name
 #   accepts_nested_attributes_for :business_address → handled in schema/router
 #   deleted_at (acts_as_paranoid)               → nullable DateTime column
+#
+# Not ported: tasks, emails, comments, non-business addresses, and the
+# upstream columns zoom, teams, signal, instagram, mastodon, bluesky.
+#
+# Loading: every relationship is lazy="raise"; see models/account.py.
 # ---------------------------------------------------------------------------
 
 from __future__ import annotations
@@ -32,7 +33,6 @@ from datetime import date, datetime
 from typing import TYPE_CHECKING, List, Optional
 
 from sqlalchemy import (
-    BigInteger,
     Boolean,
     Date,
     DateTime,
@@ -41,18 +41,22 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    and_,
     event,
     func,
     or_,
     select,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, foreign, mapped_column, relationship
 
-from database import Base
+from database import LIKE_ESCAPE, Base, BigIntPK, like_contains, utcnow
+
+from .address import Address
 
 if TYPE_CHECKING:
-    from .account import AccountContact
-    from .opportunity import Opportunity, ContactOpportunity
+    from .account import Account, AccountContact
+    from .lead import Lead
+    from .opportunity import Opportunity
 
 
 # ---------------------------------------------------------------------------
@@ -77,7 +81,7 @@ class Contact(Base):
     # -------------------------------------------------------------------------
     # Primary key
     # -------------------------------------------------------------------------
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
 
     # -------------------------------------------------------------------------
     # Foreign keys
@@ -124,8 +128,8 @@ class Contact(Base):
     # -------------------------------------------------------------------------
     # Contact details
     # -------------------------------------------------------------------------
-    email: Mapped[Optional[str]] = mapped_column(String(64))
-    alt_email: Mapped[Optional[str]] = mapped_column(String(64))
+    email: Mapped[Optional[str]] = mapped_column(String(254))
+    alt_email: Mapped[Optional[str]] = mapped_column(String(254))
     phone: Mapped[Optional[str]] = mapped_column(String(32))
     mobile: Mapped[Optional[str]] = mapped_column(String(32))
     fax: Mapped[Optional[str]] = mapped_column(String(32))
@@ -181,21 +185,24 @@ class Contact(Base):
     # Rails: has_one :account_contact, dependent: :destroy
     account_contact: Mapped[Optional["AccountContact"]] = relationship(
         "AccountContact",
+        primaryjoin="and_(Contact.id == AccountContact.contact_id, AccountContact.deleted_at.is_(None))",
         foreign_keys="[AccountContact.contact_id]",
         cascade="all, delete-orphan",
         uselist=False,
-        lazy="selectin",
+        lazy="raise",
     )
 
     # Rails: has_one :account, through: :account_contact
-    account = relationship(
+    # The join filters deleted_at so a soft-deleted link (possible in data
+    # imported from Rails) can never stand in for the live one.
+    account: Mapped[Optional["Account"]] = relationship(
         "Account",
         secondary="account_contacts",
-        primaryjoin="Contact.id == AccountContact.contact_id",
+        primaryjoin="and_(Contact.id == AccountContact.contact_id, AccountContact.deleted_at.is_(None))",
         secondaryjoin="Account.id == AccountContact.account_id",
         viewonly=True,
         uselist=False,
-        lazy="selectin",
+        lazy="raise",
     )
 
     # Rails: has_many :contact_opportunities, dependent: :destroy
@@ -203,26 +210,39 @@ class Contact(Base):
         "ContactOpportunity",
         foreign_keys="[ContactOpportunity.contact_id]",
         cascade="all, delete-orphan",
-        lazy="selectin",
+        lazy="raise",
     )
 
-    # Rails: has_many :opportunities, -> { order("id DESC").distinct }, through: co
+    # Rails: has_many :opportunities, -> { order("id DESC").distinct }, through: :contact_opportunities
     opportunities: Mapped[List["Opportunity"]] = relationship(
         "Opportunity",
         secondary="contact_opportunities",
-        primaryjoin="Contact.id == ContactOpportunity.contact_id",
+        primaryjoin="and_(Contact.id == ContactOpportunity.contact_id, ContactOpportunity.deleted_at.is_(None))",
         secondaryjoin="Opportunity.id == ContactOpportunity.opportunity_id",
         order_by="Opportunity.id.desc()",
         viewonly=True,
-        lazy="selectin",
+        lazy="raise",
     )
 
     # Rails: belongs_to :lead, optional: true
-    lead = relationship("Lead", foreign_keys=[lead_id], lazy="selectin")
+    lead: Mapped[Optional["Lead"]] = relationship(
+        "Lead", foreign_keys=[lead_id], back_populates="contact", lazy="raise"
+    )
 
-    # =========================================================================
-    # Business logic helpers
-    # =========================================================================
+    # Rails: has_one :business_address, -> { where(address_type: "Business") },
+    #        as: :addressable, class_name: "Address"
+    business_address: Mapped[Optional["Address"]] = relationship(
+        Address,
+        primaryjoin=lambda: and_(
+            foreign(Address.addressable_id) == Contact.id,
+            Address.addressable_type == "Contact",
+            Address.address_type == "Business",
+            Address.deleted_at.is_(None),
+        ),
+        viewonly=True,
+        uselist=False,
+        lazy="raise",
+    )
 
     @property
     def full_name(self) -> str:
@@ -231,16 +251,6 @@ class Contact(Base):
         Used as display name throughout the CRM.
         """
         return f"{self.first_name or ''} {self.last_name or ''}".strip()
-
-    @property
-    def campaign(self):
-        """
-        Rails: delegate :campaign, to: :lead, allow_nil: true
-        A contact's campaign is inherited from its originating lead.
-        """
-        if self.lead:
-            return self.lead.campaign_id  # Return campaign_id; full obj needs join
-        return None
 
     def get_subscribed_users(self) -> list:
         """Rails: serialize :subscribed_users, type: Array"""
@@ -261,7 +271,7 @@ class Contact(Base):
 
     def soft_delete(self) -> None:
         """Rails: contact.destroy → sets deleted_at"""
-        self.deleted_at = datetime.utcnow()
+        self.deleted_at = utcnow()
 
     def restore(self) -> None:
         """Rails: contact.restore!"""
@@ -290,27 +300,31 @@ class Contact(Base):
         return cls.scope_active().where(cls.assigned_to == user_id)
 
     @classmethod
-    def scope_text_search(cls, query: str):
+    def text_search_clause(cls, query: str):
         """
         Rails: scope :text_search, lambda { |query|
-          t = Contact.arel_table
-          # Search first+last in either order (handles "John Smith" or "Smith John")
           name = query.gsub(/\\s+/, '%')
           where("upper(first_name) LIKE upper(:name) OR upper(last_name) LIKE upper(:name) OR
                  upper(first_name || ' ' || last_name) LIKE upper(:name) OR
                  upper(last_name || ' ' || first_name) LIKE upper(:name)", name: "%#{name}%")
         }
-        Converted to SQLAlchemy ILIKE supporting first+last name in either order.
+        ILIKE over first and last name in either order. Whitespace in the
+        query matches anything (as in Rails); % and _ are taken literally.
+        Returned as a bare condition so a router can combine it with filters.
         """
-        term = f"%{query.replace(' ', '%')}%"
-        return cls.scope_active().where(
-            or_(
-                cls.first_name.ilike(term),
-                cls.last_name.ilike(term),
-                (cls.first_name + " " + cls.last_name).ilike(term),
-                (cls.last_name + " " + cls.first_name).ilike(term),
-            )
+        term = "%".join(like_contains(part)[1:-1] for part in query.split())
+        term = f"%{term}%"
+        return or_(
+            cls.first_name.ilike(term, escape=LIKE_ESCAPE),
+            cls.last_name.ilike(term, escape=LIKE_ESCAPE),
+            (cls.first_name + " " + cls.last_name).ilike(term, escape=LIKE_ESCAPE),
+            (cls.last_name + " " + cls.first_name).ilike(term, escape=LIKE_ESCAPE),
         )
+
+    @classmethod
+    def scope_text_search(cls, query: str):
+        """Rails: Contact.text_search(query)"""
+        return cls.scope_active().where(cls.text_search_clause(query))
 
     @classmethod
     def scope_do_not_call(cls):
@@ -334,7 +348,7 @@ class ContactOpportunity(Base):
 
     __tablename__ = "contact_opportunities"
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
     contact_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("contacts.id", ondelete="CASCADE"), index=True
     )

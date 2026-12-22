@@ -23,20 +23,20 @@ from typing import Annotated, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .common import Money, PatchModel
+
 
 # ---------------------------------------------------------------------------
 # Stage and Source literals
 # Rails: Setting.unroll(:opportunity_stage), Setting.unroll(:lead_source)
 # ---------------------------------------------------------------------------
 OPPORTUNITY_STAGE_VALUES = Literal[
-    "prospecting", "analysis", "needs_analysis", "value_proposition",
-    "id_decision_makers", "perception_analysis", "proposal",
-    "negotiation", "review", "delivery", "won", "lost",
+    "prospecting", "analysis", "presentation", "proposal",
+    "negotiation", "final_review", "won", "lost",
 ]
 OPPORTUNITY_SOURCE_VALUES = Literal[
-    "cold_call", "existing_customer", "self_generated", "employee",
-    "partner", "public_relations", "direct_mail", "conference",
-    "trade_show", "web_site", "word_of_mouth", "other",
+    "campaign", "cold_call", "conference", "online", "referral",
+    "self", "web", "word_of_mouth", "other",
 ]
 
 
@@ -64,10 +64,10 @@ class OpportunityBase(BaseModel):
     probability: Optional[Annotated[int, Field(ge=0, le=100)]] = None
 
     # Rails: validates :amount, numericality: { gte: 0 }, allow_blank: true
-    amount: Optional[Annotated[Decimal, Field(ge=0)]] = None
+    amount: Optional[Money] = None
 
     # Rails: validates :discount, numericality: { gte: 0 }, allow_blank: true
-    discount: Optional[Annotated[Decimal, Field(ge=0)]] = None
+    discount: Optional[Money] = None
 
     # Rails: validates :closes_on, timeliness: { type: :date }, allow_blank: true
     closes_on: Optional[date] = None
@@ -119,10 +119,11 @@ class OpportunityCreate(OpportunityBase):
     Schema for POST /opportunities.
     Rails: OpportunitiesController#create — also accepts :related param
     to auto-link to a contact (contact_id) or account (account_id).
+    The owner (user_id) is taken from the login token, never from the body.
     """
-    user_id: Optional[int] = Field(None, description="Owner user ID (set server-side)")
 
-    # Rails: OpportunitiesController sets stage to Opportunity.default_stage on new
+    # Rails: OpportunitiesController sets stage to Opportunity.default_stage on new.
+    # Leaving stage out gives "prospecting"; sending null stores no stage.
     stage: Optional[OPPORTUNITY_STAGE_VALUES] = "prospecting"  # type: ignore[valid-type]
 
     # Rails: link from related contact on creation (contact_id passed via :related param)
@@ -134,30 +135,31 @@ class OpportunityCreate(OpportunityBase):
 # ---------------------------------------------------------------------------
 # Update schema — all fields optional
 # ---------------------------------------------------------------------------
-class OpportunityUpdate(BaseModel):
-    """Schema for PATCH /opportunities/{id}."""
+class OpportunityUpdate(PatchModel):
+    """
+    Schema for PATCH /opportunities/{id}. Send null to clear a field;
+    `account_id: null` removes the opportunity from its account.
+    `contact_id` adds one more contact to the opportunity.
+
+    The "discount cannot exceed amount" rule is checked in the router after
+    the patch is applied, because either number may already be stored.
+    """
+
+    not_nullable = frozenset({"name", "access"})
 
     name: Optional[str] = Field(None, min_length=1, max_length=64)
     access: Optional[Literal["Public", "Private", "Shared"]] = None
     source: Optional[OPPORTUNITY_SOURCE_VALUES] = None  # type: ignore[valid-type]
     stage: Optional[OPPORTUNITY_STAGE_VALUES] = None  # type: ignore[valid-type]
     probability: Optional[Annotated[int, Field(ge=0, le=100)]] = None
-    amount: Optional[Annotated[Decimal, Field(ge=0)]] = None
-    discount: Optional[Annotated[Decimal, Field(ge=0)]] = None
+    amount: Optional[Money] = None
+    discount: Optional[Money] = None
     closes_on: Optional[date] = None
     background_info: Optional[str] = Field(None, max_length=255)
     assigned_to: Optional[int] = None
     campaign_id: Optional[int] = None
     account_id: Optional[int] = None
     contact_id: Optional[int] = None
-
-    @model_validator(mode="after")
-    def validate_amount_vs_discount(self) -> "OpportunityUpdate":
-        """Rails: validate discount <= amount"""
-        if self.amount is not None and self.discount is not None:
-            if self.discount > self.amount:
-                raise ValueError("Discount cannot exceed the opportunity amount")
-        return self
 
 
 # ---------------------------------------------------------------------------
@@ -239,8 +241,6 @@ class OpportunityDashboard(BaseModel):
     pipeline: List[OpportunityResponse]
     total_pipeline_value: Decimal = Decimal(0)
     total_weighted_value: Decimal = Decimal(0)
-    won_this_month: List[OpportunityResponse] = []
-    lost_this_month: List[OpportunityResponse] = []
 
 
 # ---------------------------------------------------------------------------
