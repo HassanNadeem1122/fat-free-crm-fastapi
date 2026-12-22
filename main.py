@@ -30,25 +30,28 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-import models  # noqa: F401  (registers every table on Base.metadata)
-from database import DATABASE_URL, Base, engine, is_sqlite
-from routers import (
-    accounts_router,
-    auth_router,
-    contacts_router,
-    leads_router,
-    opportunities_router,
-)
-
 # ---------------------------------------------------------------------------
 # Logging
 # Rails: config.log_level = :info
+# Configured before the application modules are imported, because database.py
+# and auth.py log a warning at import time when DATABASE_URL or JWT_SECRET is
+# missing, and those warnings should carry a timestamp and level too.
 # ---------------------------------------------------------------------------
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger("crm_fastapi")
+
+import models  # noqa: E402,F401  (registers every table on Base.metadata)
+from database import DATABASE_URL, Base, engine, is_sqlite  # noqa: E402
+from routers import (  # noqa: E402
+    accounts_router,
+    auth_router,
+    contacts_router,
+    leads_router,
+    opportunities_router,
+)
 
 
 # ---------------------------------------------------------------------------
