@@ -18,7 +18,7 @@
 #   scope :state (stage IN or NULL)    → state= param
 #   scope :won / :lost / :pipeline     → stage= filter shortcuts
 #   scope :visible_on_dashboard        → dashboard endpoint
-#   scope :weighted_sort               → weighted_amount in response
+#   Opportunity#weighted_amount        → weighted_amount in response
 #   scope :text_search (name LIKE|id=) → q= param, numeric ID match
 #   params[:related] = 'contact_X'    → contact_id / account_id in the body
 #
@@ -81,7 +81,8 @@ async def get_dashboard(
 ):
     """
     Rails: @opportunities = Opportunity.visible_on_dashboard(current_user)
-    Pipeline opportunities the current user created or is assigned to.
+    Open opportunities assigned to the current user, or created by them and
+    assigned to nobody.
 
     The two totals cover the user's whole pipeline and are summed by the
     database. The `pipeline` list is capped at the first 50 by close date.
@@ -89,7 +90,9 @@ async def get_dashboard(
     """
     mine = Opportunity.scope_visible_on_dashboard(current_user.user_id)
 
-    weighted = Opportunity.amount * Opportunity.probability / 100
+    # Same formula as Opportunity.weighted_amount, summed by the database.
+    net = Opportunity.amount - func.coalesce(Opportunity.discount, 0)
+    weighted = net * Opportunity.probability / 100
     totals = (
         await db.execute(
             select(

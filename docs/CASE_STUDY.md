@@ -117,6 +117,13 @@ The three later scans found problems my first review missed.
 
 What the scans found that I have not fixed is listed at the end.
 
+### After a fact-check of these docs
+
+A later check of the docs and comments against upstream's source found two places where the port claimed upstream's behaviour and did something else. Both are fixed, and the tests that had pinned the wrong behaviour now pin upstream's.
+
+- **The weighted amount ignored the discount.** Upstream computes (amount - discount) × probability ÷ 100. A deal of 1,000 with a 100 discount at 20% was reported as 200 and is now 180. The dashboard's weighted total uses the same formula.
+- **The dashboard listed too much.** Upstream shows open deals that are assigned to you, or that you created and nobody is assigned to. The port also listed deals you had handed to someone else, and deals with no stage.
+
 ## Changes that break a client of the first version
 
 Some fixes change what the API accepts or returns.
@@ -124,7 +131,8 @@ Some fixes change what the API accepts or returns.
 - Errors are `{"error": ...}` where most were `{"detail": ...}`.
 - In a PATCH, `null` now clears a field. It used to mean "leave it alone". Sending `null` for a required field is a 422.
 - `GET /opportunities/settings/stages` needs a token.
-- The dashboard no longer returns `won_this_month` and `lost_this_month`, which were always empty. Its `pipeline` list stops at 50 rows.
+- The dashboard no longer returns `won_this_month` and `lost_this_month`, which were always empty. Its `pipeline` list stops at 50 rows, and it leaves out deals you created but assigned to someone else, and deals with no stage.
+- `weighted_amount` and the dashboard's `total_weighted_value` subtract the discount first.
 - Opportunity amounts inside a contact response are strings such as `"1000.00"`, like every other money field. They were JSON numbers.
 - Restoring a record that is not deleted returns 404. It used to return the record.
 - Linking a contact to an account moves it out of any other account.
@@ -237,7 +245,7 @@ Not reproduced by CI, and not backed by a file in the repository:
 - **Shared access** behaves like Private, because the permissions table is not ported.
 - **Sessions.** Tokens last 24 hours. Logout does not revoke them, there are no refresh tokens, and login has no rate limit.
 - **Not ported:** campaigns, tasks, emails, comments, the activity timeline, the admin area, tags, custom fields, the assignment notification email, rejecting a lead, subscribing to a record, validation of account categories, six newer social columns on contacts and leads, and the `role` column on the contact-opportunity link.
-- **Behaviour that differs from upstream.** Delete is a soft delete here and restore exists; upstream deletes the row and has no restore. An administrator sees every record upstream and gets no special treatment here. Upstream sets probability to 100 or 0 and adjusts campaign revenue when an opportunity is won or lost; this port does neither. The weighted amount leaves out the discount, which upstream subtracts first. The dashboard also lists opportunities you created and assigned to someone else, which upstream's does not. Upstream ships with sign-up turned off; here anyone can register.
+- **Behaviour that differs from upstream.** Delete is a soft delete here and restore exists; upstream deletes the row and has no restore. An administrator sees every record upstream and gets no special treatment here. Upstream sets probability to 100 or 0 and adjusts campaign revenue when an opportunity is won or lost; this port does neither. An opportunity with no amount or no probability has a weighted amount of `null` here and 0 upstream. Upstream ships with sign-up turned off; here anyone can register.
 
 ### Found by the scans and left as they are
 

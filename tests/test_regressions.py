@@ -496,23 +496,41 @@ class TestWrongResults:
         assert data["total"] == 2
 
     async def test_dashboard_totals_and_scope(
-        self, client: AsyncClient, auth_headers: dict, other_headers: dict
+        self, client: AsyncClient, auth_headers: dict, other_headers: dict, test_user, other_user
     ):
-        """Totals are the caller's own open pipeline; won, lost and other people's deals stay out."""
-        await _create(client, OPPS, make_opportunity_payload(amount="1000.50", probability=50), auth_headers)
-        await _create(client, OPPS, make_opportunity_payload(amount=200, probability=None), auth_headers)
+        """
+        Rails: scope :visible_on_dashboard is (mine and unassigned) or assigned
+        to me, and not won or lost. A deal with no stage stays out too, because
+        SQL's NULL != 'won' is not true. Weighted totals subtract the discount.
+        """
+        # On my dashboard: mine and unassigned, or assigned to me by anyone.
+        kept = [
+            await _create(client, OPPS, make_opportunity_payload(amount="1000.50", probability=50), auth_headers),
+            await _create(client, OPPS, make_opportunity_payload(amount=200, probability=None), auth_headers),
+            await _create(client, OPPS, make_opportunity_payload(amount=1000, discount=100, probability=20), auth_headers),
+            await _create(client, OPPS, make_opportunity_payload(amount=300, probability=10, assigned_to=test_user.id), other_headers),
+        ]
+        # Not on it: I created this one and handed it to someone else.
+        handed_over = await _create(
+            client, OPPS, make_opportunity_payload(amount=5000, probability=50, assigned_to=other_user.id), auth_headers
+        )
+        await _create(client, OPPS, make_opportunity_payload(amount=9000, stage=None), auth_headers)
         await _create(client, OPPS, make_opportunity_payload(amount=9000, stage="won"), auth_headers)
         await _create(client, OPPS, make_opportunity_payload(amount=9000, stage="lost"), auth_headers)
         await _create(client, OPPS, make_opportunity_payload(amount=7000, probability=10), other_headers)
 
         data = await _get(client, f"{OPPS}/dashboard", auth_headers)
-        assert len(data["pipeline"]) == 2
-        assert Decimal(data["total_pipeline_value"]) == Decimal("1200.50")
-        assert Decimal(data["total_weighted_value"]) == Decimal("500.25")
+        assert {o["id"] for o in data["pipeline"]} == {o["id"] for o in kept}
+        assert Decimal(data["total_pipeline_value"]) == Decimal("2500.50")
+        # 1000.50 * 50% + (1000 - 100) * 20% + 300 * 10%
+        assert Decimal(data["total_weighted_value"]) == Decimal("710.25")
         assert set(data) == {"pipeline", "total_pipeline_value", "total_weighted_value"}
 
-        empty = await _get(client, f"{OPPS}/dashboard", other_headers)
-        assert Decimal(empty["total_pipeline_value"]) == Decimal("7000")
+        # The other user sees their own 7000 deal and the 5000 one handed to
+        # them, but not the 300 one they created and assigned to me.
+        theirs = await _get(client, f"{OPPS}/dashboard", other_headers)
+        assert handed_over["id"] in {o["id"] for o in theirs["pipeline"]}
+        assert Decimal(theirs["total_pipeline_value"]) == Decimal("12000")
 
 
 # ---------------------------------------------------------------------------
