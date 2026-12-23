@@ -75,3 +75,18 @@ jobs:
         run: python scripts/smoke_test.py
       - name: Roll the migrations back
         run: python -m alembic downgrade base
+
+  demo:
+    name: Codespaces demo starts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install and start it in the image the demo uses
+        run: |
+          docker run --rm -v "$PWD:/app" -w /app mcr.microsoft.com/devcontainers/python:3.12 bash -ec '
+            pip install -q -r requirements.txt
+            uvicorn main:app --port 8000 &
+            curl -sf --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8000/api/docs > /dev/null
+          '

@@ -16,6 +16,12 @@ Each square is a test. The [case study](docs/CASE_STUDY.md) explains what broke 
 
 ## Run it
 
+To try it without installing anything, [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/HassanNadeem1122/fat-free-crm-fastapi)
+
+You need a GitHub account. When the terminal prints a link to the API docs, click it.
+
+To run it on your own machine instead:
+
 You need Python 3.11 or 3.12. It uses a local SQLite file unless you point it at PostgreSQL.
 
 ```bash
