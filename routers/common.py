@@ -34,7 +34,7 @@ Entity = TypeVar("Entity", Account, Contact, Lead, Opportunity)
 
 ENTITIES = (Account, Contact, Lead, Opportunity)
 
-# Rails: DEFAULT_PER_PAGE (application_controller.rb)
+# Rails: the model's per_page or the user's saved preference (entities_controller.rb)
 DEFAULT_PER_PAGE = 20
 MAX_PER_PAGE = 100
 
@@ -385,7 +385,7 @@ async def copy_business_address(db: AsyncSession, source: Entity, target: Entity
 # Pagination
 # ---------------------------------------------------------------------------
 async def count_rows(db: AsyncSession, stmt) -> int:
-    """Rails: @records.total_count (Kaminari)"""
+    """Rails: @records.total_entries (will_paginate)"""
     return (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
 
 

@@ -3,7 +3,7 @@
 # Rails equivalent: app/models/user.rb (Devise)
 #
 # Rails → SQLAlchemy pattern map:
-#   devise :database_authenticatable    → bcrypt password hashing (passlib)
+#   devise :database_authenticatable    → bcrypt password hashing
 #   validates :email, uniqueness: true  → UniqueConstraint on email column
 #   before_save :downcase_email         → routers/auth.py lower-cases on write and lookup
 #   attr_accessor :remember_token       → JWT replaces remember tokens
@@ -48,7 +48,7 @@ class User(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
-    # Rails: acts_as_paranoid (soft delete)
+    # Column from upstream's schema. Login refuses a user who has it set.
     deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     def __repr__(self) -> str:

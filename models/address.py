@@ -9,7 +9,7 @@
 #           -> { where(address_type: "Business") }
 #                                               → relationship(primaryjoin=...) on
 #                                                 Contact and Lead
-#   acts_as_paranoid                            → nullable deleted_at
+#   deleted_at (column unused upstream)         → nullable deleted_at
 #
 # A polymorphic reference cannot be a real foreign key (it points at a
 # different table depending on addressable_type), so, as in Rails, the

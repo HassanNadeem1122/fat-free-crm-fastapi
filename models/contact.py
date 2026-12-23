@@ -18,7 +18,7 @@
 #   scope :assigned_to                          → classmethod with Select
 #   scope :text_search (Arel query)             → ILIKE on first/last name
 #   accepts_nested_attributes_for :business_address → handled in schema/router
-#   deleted_at (acts_as_paranoid)               → nullable DateTime column
+#   deleted_at (column unused upstream)         → soft delete, this port's own
 #
 # Not ported: tasks, emails, comments, non-business addresses, and the
 # upstream columns zoom, teams, signal, instagram, mastodon, bluesky.
@@ -67,7 +67,7 @@ class Contact(Base):
     """
     Mirrors the Rails Contact entity with full field fidelity.
 
-    Key business rules preserved:
+    Fields worth knowing:
       - do_not_call: boolean, must be respected in outreach features
       - access: 'Public' | 'Private' | 'Shared' — visibility scoping
       - born_on: date field for contact birthday
@@ -164,7 +164,7 @@ class Contact(Base):
     subscribed_users: Mapped[Optional[str]] = mapped_column(Text)
 
     # -------------------------------------------------------------------------
-    # Soft-delete (acts_as_paranoid)
+    # Soft delete (this port's own; upstream deletes the row)
     # -------------------------------------------------------------------------
     deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
@@ -266,7 +266,7 @@ class Contact(Base):
 
     @property
     def is_deleted(self) -> bool:
-        """Rails: acts_as_paranoid"""
+        """True once soft_delete() has set deleted_at. Upstream has no soft delete."""
         return self.deleted_at is not None
 
     def soft_delete(self) -> None:
@@ -274,7 +274,7 @@ class Contact(Base):
         self.deleted_at = utcnow()
 
     def restore(self) -> None:
-        """Rails: contact.restore!"""
+        """Clears deleted_at. This port's own: upstream has no restore."""
         self.deleted_at = None
 
     # =========================================================================
@@ -284,7 +284,7 @@ class Contact(Base):
     @classmethod
     def scope_active(cls):
         """
-        Rails: default scope via acts_as_paranoid — excludes soft-deleted.
+        Excludes soft-deleted rows (soft delete is this port's own).
         Equivalent to WHERE deleted_at IS NULL.
         """
         return select(cls).where(cls.deleted_at.is_(None))
@@ -355,7 +355,7 @@ class ContactOpportunity(Base):
     opportunity_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("opportunities.id", ondelete="CASCADE"), index=True
     )
-    # Rails: acts_as_paranoid
+    # Soft delete of the link row (this port's own; upstream deletes it)
     deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
@@ -378,7 +378,8 @@ class ContactOpportunity(Base):
 @event.listens_for(Contact, "after_insert")
 def contact_after_insert(mapper, connection, target: Contact):
     """
-    Rails: after_create :subscribe_users
+    Not a Rails callback. Upstream adds subscribers through
+    EntitiesController#subscribe; this hook is this port's own.
     Initialize subscribed_users with the creator on new contact.
     """
     if target.subscribed_users is None and target.user_id:

@@ -12,7 +12,7 @@
 #   validates :email, format: /.../
 #
 # Key business logic:
-#   LeadsController#convert → LeadConvert schema handles the conversion payload
+#   LeadsController#promote → LeadConvert schema handles the conversion payload
 #   save_with_permissions   → permission handling in router
 #   add_comment_by_user     → comment_body in LeadCreate
 # ---------------------------------------------------------------------------
@@ -151,13 +151,13 @@ class LeadUpdate(PatchModel):
 
 # ---------------------------------------------------------------------------
 # Convert schema
-# Rails: LeadsController#convert
+# Rails: LeadsController#promote
 # The convert action creates a Contact (required), and optionally
 # creates/links an Account and Opportunity from the lead data.
 # ---------------------------------------------------------------------------
 class LeadConvertAccount(BaseModel):
     """
-    Rails: params[:account] in convert action.
+    Rails: params[:account] in the promote action.
     Can link to an existing account (by id) or create a new one.
     """
     id: Optional[int] = Field(None, description="Existing account ID to link to")
@@ -174,7 +174,7 @@ class LeadConvertAccount(BaseModel):
 
 class LeadConvertOpportunity(BaseModel):
     """
-    Rails: params[:opportunity] in convert action.
+    Rails: params[:opportunity] in the promote action.
     Creates a new Opportunity linked to the contact + account.
     Validated like any other opportunity: the first version took stage and
     closes_on as free text, so a bad date crashed the request.
@@ -188,7 +188,7 @@ class LeadConvertOpportunity(BaseModel):
 
 class LeadConvert(BaseModel):
     """
-    Rails: LeadsController#convert endpoint payload.
+    Rails: LeadsController#promote payload.
     Converts a Lead into a Contact with optional Account + Opportunity.
 
     Rails actions preserved:
@@ -278,7 +278,7 @@ class LeadResponse(BaseModel):
 # List / paginated response
 # ---------------------------------------------------------------------------
 class LeadList(BaseModel):
-    """Rails: @leads = Lead.page(n).per(m)"""
+    """Rails: @leads.paginate(page: n, per_page: m)"""
     items: List[LeadResponse]
     total: int
     page: int

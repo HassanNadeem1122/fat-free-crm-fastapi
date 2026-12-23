@@ -280,7 +280,7 @@ class ContactResponse(BaseModel):
 # List / paginated response
 # ---------------------------------------------------------------------------
 class ContactList(BaseModel):
-    """Rails: @contacts = Contact.page(n).per(m)"""
+    """Rails: @contacts.paginate(page: n, per_page: m)"""
     items: List[ContactResponse]
     total: int
     page: int

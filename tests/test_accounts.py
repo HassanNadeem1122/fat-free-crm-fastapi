@@ -30,7 +30,7 @@ class TestAccountList:
         assert data["items"] == []
 
     async def test_list_accounts_pagination(self, client: AsyncClient, auth_headers: dict):
-        """Rails: Kaminari pagination — page/per_page params"""
+        """Rails: will_paginate — page/per_page params"""
         # Create 3 accounts
         for i in range(3):
             await client.post(BASE, json=make_account_payload(name=f"Corp {i}"), headers=auth_headers)
@@ -168,10 +168,10 @@ class TestAccountUpdate:
 
 @pytest.mark.asyncio
 class TestAccountDelete:
-    """Rails: DELETE /accounts/:id (destroy — acts_as_paranoid)"""
+    """DELETE /accounts/:id. Soft delete is this port's own; Rails deletes the row."""
 
     async def test_soft_delete_account(self, client: AsyncClient, auth_headers: dict):
-        """Rails: account.destroy (acts_as_paranoid) → sets deleted_at"""
+        """Delete sets deleted_at (Rails: account.destroy removes the row)."""
         create_resp = await client.post(
             BASE, json=make_account_payload(), headers=auth_headers
         )
@@ -187,7 +187,7 @@ class TestAccountDelete:
         assert account_id not in ids
 
     async def test_restore_account(self, client: AsyncClient, auth_headers: dict):
-        """Rails: account.restore! (acts_as_paranoid)"""
+        """Restore is this port's own; Rails has none."""
         create_resp = await client.post(
             BASE, json=make_account_payload(), headers=auth_headers
         )

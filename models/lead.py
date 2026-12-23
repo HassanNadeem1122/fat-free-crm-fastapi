@@ -15,10 +15,10 @@
 #   scope :created_by                       → classmethod
 #   scope :assigned_to                      → classmethod
 #   scope :text_search                      → ILIKE search
-#   after_create :subscribe_users           → after_insert event
-#   LeadsController#convert (lead → contact) → routers/leads.py:convert_lead
+#   subscribed_users (serialized Array)     → after_insert hook stores the creator (this port's own)
+#   LeadsController#promote (lead → contact) → routers/leads.py:convert_lead
 #   Lead status values from Settings        → LeadStatus enum
-#   deleted_at (acts_as_paranoid)          → nullable DateTime
+#   deleted_at (column unused upstream)    → soft delete, this port's own
 #
 # Not ported: campaigns (campaign_id is kept as a plain integer), tasks,
 # emails, comments (comment_body on create is rejected, not stored), and the
@@ -100,7 +100,7 @@ class Lead(Base):
 
     Key business rules:
       - A lead can be "converted" to a Contact (with optional Account + Opportunity).
-        Rails: LeadsController#convert sets status="converted" and creates linked contact.
+        Rails: LeadsController#promote creates the linked contact and sets status="converted".
         Python: routers/leads.py:convert_lead.
       - rating: integer 0-5 (star rating)
       - do_not_call: boolean flag to prevent phone outreach
@@ -192,7 +192,7 @@ class Lead(Base):
     subscribed_users: Mapped[Optional[str]] = mapped_column(Text)
 
     # -------------------------------------------------------------------------
-    # Soft-delete (acts_as_paranoid)
+    # Soft delete (this port's own; upstream deletes the row)
     # -------------------------------------------------------------------------
     deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
@@ -255,14 +255,14 @@ class Lead(Base):
 
     def soft_delete(self) -> None:
         """
-        Rails: lead.destroy (acts_as_paranoid) → sets deleted_at.
+        Rails: lead.destroy removes the row. Here it sets deleted_at.
         IMPORTANT: Rails also nullifies lead_id on the associated contact.
         Router must handle: contact.lead_id = None after this call.
         """
         self.deleted_at = utcnow()
 
     def restore(self) -> None:
-        """Rails: lead.restore!"""
+        """Clears deleted_at. This port's own: upstream has no restore."""
         self.deleted_at = None
 
     def get_subscribed_users(self) -> list:
@@ -279,7 +279,7 @@ class Lead(Base):
 
     def mark_as_converted(self) -> None:
         """
-        Rails: LeadsController#convert sets lead.status = :converted.
+        Rails: LeadsController#promote calls lead.convert, which sets status to "converted".
         Called after creating a Contact from this lead.
         """
         self.status = LeadStatus.CONVERTED
@@ -290,7 +290,7 @@ class Lead(Base):
 
     @classmethod
     def scope_active(cls):
-        """Rails: acts_as_paranoid default scope — excludes deleted records."""
+        """Excludes soft-deleted records (soft delete is this port's own)."""
         return select(cls).where(cls.deleted_at.is_(None))
 
     @classmethod
@@ -368,7 +368,8 @@ class Lead(Base):
 @event.listens_for(Lead, "after_insert")
 def lead_after_insert(mapper, connection, target: Lead):
     """
-    Rails: after_create :subscribe_users
+    Not a Rails callback. Upstream adds subscribers through
+    EntitiesController#subscribe; this hook is this port's own.
     Initialize subscribed_users with the creator.
     """
     if target.subscribed_users is None and target.user_id:

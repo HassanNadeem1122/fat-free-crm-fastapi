@@ -14,7 +14,7 @@
 #   OpportunitiesController#load_settings  → stage/source lists
 #   scope :weighted_sort                   → weighted_amount computed property
 #   scope :visible_on_dashboard            → dashboard filter endpoint
-#   OpportunityObserver#before_update      → stage-change notifications
+#   OpportunityObserver (won/lost effects) → not ported
 # ---------------------------------------------------------------------------
 
 from datetime import date, datetime
@@ -247,7 +247,7 @@ class OpportunityDashboard(BaseModel):
 # List / paginated response
 # ---------------------------------------------------------------------------
 class OpportunityList(BaseModel):
-    """Rails: @opportunities = Opportunity.page(n).per(m)"""
+    """Rails: @opportunities.paginate(page: n, per_page: m)"""
     items: List[OpportunityResponse]
     total: int
     page: int

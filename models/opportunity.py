@@ -18,15 +18,16 @@
 #   scope :weighted_sort (amount*probability) → weighted_amount property
 #   scope :text_search (name LIKE or id =)  → classmethod
 #   scope :visible_on_dashboard             → classmethod with user scoping
-#   OpportunityObserver#after_create        → after_insert event
-#   deleted_at (acts_as_paranoid)          → nullable DateTime
+#   subscribed_users (serialized Array)     → after_insert hook stores the creator (this port's own)
+#   deleted_at (column unused upstream)    → soft delete, this port's own
 #   amount / discount: decimal(12,2)       → Numeric(12,2)
 #   probability: integer (0-100)           → validated in schema
 #   stage: from Setting.unroll(:opportunity_stage) → OpportunityStage enum
 #
 # Not ported: campaigns (campaign_id is a plain integer), tasks, emails,
-# comments, contact_opportunities.role, and the stage-change notification
-# email sent by OpportunityObserver#before_update.
+# comments, contact_opportunities.role, the assignment notification email
+# (EntityObserver), and OpportunityObserver: upstream sets probability to 100
+# or 0 and adjusts campaign revenue when an opportunity is won or lost.
 #
 # Loading: every relationship is lazy="raise"; see models/account.py.
 # ---------------------------------------------------------------------------
@@ -90,10 +91,11 @@ class Opportunity(Base):
     """
     Mirrors the Rails Opportunity entity.
 
-    Key business rules preserved:
+    Business rules:
       - stage='won' / stage='lost' are terminal states with special filtering.
       - pipeline = everything NOT won or lost (and not NULL for stage).
-      - weighted_value = amount * (probability / 100.0)
+      - weighted_amount = amount * probability / 100 (upstream subtracts the
+        discount first; this port does not)
       - probability: integer 0–100 representing close likelihood
       - closes_on: expected close date (not when it actually closed)
       - discount: optional discount amount (not percentage)
@@ -226,8 +228,8 @@ class Opportunity(Base):
     @property
     def weighted_amount(self) -> Optional[Decimal]:
         """
-        Rails: scope :weighted_sort, -> { select('*, amount*probability') }
-        Computes weighted_amount = amount * probability / 100.
+        Rails: Opportunity#weighted_amount is (amount - discount) * probability / 100.
+        This port leaves the discount out: amount * probability / 100.
         Used for pipeline value reporting.
         """
         if self.amount is None or self.probability is None:
@@ -275,7 +277,7 @@ class Opportunity(Base):
         self.deleted_at = utcnow()
 
     def restore(self) -> None:
-        """Rails: opportunity.restore!"""
+        """Clears deleted_at. This port's own: upstream has no restore."""
         self.deleted_at = None
 
     def get_subscribed_users(self) -> list:
@@ -296,7 +298,7 @@ class Opportunity(Base):
 
     @classmethod
     def scope_active(cls):
-        """Rails: acts_as_paranoid default — WHERE deleted_at IS NULL"""
+        """Excludes soft-deleted rows (soft delete is this port's own)."""
         return select(cls).where(cls.deleted_at.is_(None))
 
     @classmethod
@@ -394,10 +396,9 @@ class Opportunity(Base):
     @classmethod
     def scope_visible_on_dashboard(cls, user_id: int):
         """
-        Rails: scope :visible_on_dashboard, lambda { |user|
-          # Opportunities created by or assigned to the user, in pipeline stage
-        }
-        Combines created_by + assigned_to + pipeline filter.
+        Rails: scope :visible_on_dashboard is (created by the user AND
+        unassigned) OR assigned to the user, and not won or lost.
+        This port is wider: created by OR assigned to the user, in the pipeline.
         """
         return cls.scope_active().where(
             or_(cls.user_id == user_id, cls.assigned_to == user_id),
@@ -417,13 +418,14 @@ class Opportunity(Base):
 
 
 # ---------------------------------------------------------------------------
-# SQLAlchemy event hooks (replaces Rails OpportunityObserver)
+# SQLAlchemy event hook (this port's own; OpportunityObserver is not ported)
 # ---------------------------------------------------------------------------
 
 @event.listens_for(Opportunity, "after_insert")
 def opportunity_after_insert(mapper, connection, target: Opportunity):
     """
-    Rails: OpportunityObserver#after_create → subscribe users.
+    Not a Rails callback. Upstream's OpportunityObserver#after_create updates
+    campaign revenue; this hook stores the creator in subscribed_users.
     Initialize subscribed_users with the creator's ID.
     """
     if target.subscribed_users is None and target.user_id:
