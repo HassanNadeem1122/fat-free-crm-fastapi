@@ -1,6 +1,6 @@
 # Reference
 
-The [README](../README.md) has the quick start. With the server running, every query parameter, status code and field is documented at `/api/docs` (Swagger UI), `/api/redoc` and `/api/openapi.json`.
+Start with the [README](../README.md) to get it running. The server documents every parameter, field and status code at `/api/docs`. There's also `/api/redoc` and the raw schema at `/api/openapi.json`.
 
 ## Configuration
 
@@ -11,9 +11,9 @@ The [README](../README.md) has the quick start. With the server running, every q
 | `CORS_ORIGINS` | none | Comma-separated list of browser origins allowed to call the API. |
 | `AUTO_CREATE_TABLES` | on for SQLite, off otherwise | Set to `1` or `0` to override. On PostgreSQL, use the migrations. |
 
-The app reads these from the environment. It does not load a `.env` file by itself; `.env.example` lists the four variables for whatever tool you use to set them.
+The app reads these from the environment. It doesn't load a `.env` file for you, but `.env.example` lists all four if your tooling does.
 
-The SQLite development database is built straight from the models, without Alembic, and existing tables are never altered. Delete `crm_dev.db` after you change a model.
+The SQLite file is built from the models without Alembic, and existing tables never change. If you edit a model, delete `crm_dev.db`.
 
 ### PostgreSQL
 
@@ -27,13 +27,13 @@ uvicorn main:app
 
 ## Who can see what
 
-Fat Free CRM marks each record Public, Private or Shared. This port applies one rule everywhere: you can see a record if it is Public, if you created it, or if it is assigned to you. Anything else answers 404, so the API does not reveal that the record exists. The same rule covers editing, deleting, restoring, linking, and the related records embedded in a response.
+Every record is Public, Private or Shared. You can see it if it's Public, you created it or it's assigned to you. Anything else is a 404, so the API never gives away that a record exists. Editing, deleting, restoring and linking follow the same rule, and so do related records inside a response.
 
-Shared records behave like Private ones here, because the per-user and per-group permissions table is not ported.
+Shared works like Private here because the table of per-user and per-group permissions isn't ported.
 
 ## Endpoints
 
-35 under `/api/v1`, plus `GET /health`.
+There are 35 under `/api/v1`, and `GET /health`.
 
 ```
 POST   /auth/register
@@ -77,15 +77,15 @@ DELETE /opportunities/{id}
 PUT    /opportunities/{id}/restore
 ```
 
-Errors always have the same shape: `{"error": "..."}`, with an added `"errors"` object of field messages when validation fails.
+Errors always look like `{"error": "..."}`. Validation errors add an `"errors"` object with a message per field.
 
-Lead status, lead source and opportunity stage accept the default lists from Fat Free CRM's `config/settings.default.yml`. Fat Free CRM lets an administrator change those lists. Here they are fixed in code.
+Lead status, lead source and opportunity stage use the default lists from Fat Free CRM's `config/settings.default.yml`. An admin can change those lists there. Here they're fixed in code.
 
-The review changed the API in ways that would break a client written for the first version. The [case study](CASE_STUDY.md#changes-that-break-a-client-of-the-first-version) lists them.
+If you wrote a client for the first version, some of it will break. The [case study](CASE_STUDY.md#changes-that-break-a-client-of-the-first-version) lists what changed.
 
 ## Rails scopes and callbacks
 
-A scope becomes a class method. Nothing calls this one yet. It is there to show the mapping:
+A scope becomes a class method. Nothing calls this one yet, it's only there to show the mapping.
 
 ```python
 # Rails: scope :created_by, ->(user) { where(user_id: user.id) }
@@ -95,23 +95,29 @@ def scope_created_by(cls, user_id: int):
     return cls.scope_active().where(cls.user_id == user_id)
 ```
 
-Callbacks became SQLAlchemy events. There is one hook per entity, and it writes a column nothing reads yet.
+Callbacks became SQLAlchemy events. Each entity has one hook, and it fills a column nothing reads yet.
 
 ## What is not ported
 
-Campaigns, tasks, emails, comments, the activity timeline, the admin area, tags and custom fields are not here. Neither are Shared-record permissions, the assignment notification email, rejecting a lead, subscribing to a record, validation of account categories, or the newer social columns upstream added to contacts and leads.
+These parts of Fat Free CRM aren't here.
 
-Some behaviour differs from upstream:
+- Campaigns, tasks, emails and comments
+- The activity timeline and the admin area
+- Tags and custom fields
+- Permissions for Shared records
+- The email you get when a record is assigned to you
+- Rejecting a lead or subscribing to a record
+- Validation of account categories
+- The newer social columns on contacts and leads
 
-- An administrator sees every record upstream. Here an administrator follows the same rule as everyone else.
+A few things also behave differently. Upstream means Fat Free CRM at commit `6ac8d4f`.
+
+- Upstream admins see every record. Here they follow the same rule as everyone else.
+- Delete keeps the row and you can restore it. Upstream removes the row for good.
 - Upstream sets probability to 100 or 0 and adjusts campaign revenue when an opportunity is won or lost. This port does neither.
 - An opportunity with no amount or no probability has a weighted amount of `null` here. Upstream gives 0.
 - Upstream ships with sign-up turned off. Here anyone can register.
 
-Logout only tells the client to drop its token. Tokens last 24 hours and there are no refresh tokens or server-side revocation. There is no rate limit on login.
+Logout just tells the client to drop its token. Tokens last 24 hours, with no refresh tokens and no way to revoke one. Login has no rate limit.
 
-I have not run this port side by side with the Rails app. I matched its behaviour by reading the upstream source, and the tests here pin down what I understood that behaviour to be.
-
-Soft delete and restore are this port's own. Upstream deletes rows outright and has no restore.
-
-Upstream here means Fat Free CRM at commit `6ac8d4f`. Table and column names follow its `db/schema.rb`.
+I matched upstream by reading its source, and the tests pin down how I understood it. I haven't run the two apps side by side. Table and column names follow upstream's `db/schema.rb`.
