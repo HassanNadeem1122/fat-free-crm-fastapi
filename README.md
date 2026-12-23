@@ -248,6 +248,12 @@ I have not run this port side by side with the Rails app. I matched its behaviou
 
 [Fat Free CRM](https://github.com/fatfreecrm/fat_free_crm) is the work of its authors and contributors. This project borrows its data model, its default lists and much of its behaviour. None of its code runs here, though comments quote a few short snippets of it.
 
+Fat Free CRM is MIT-licensed. Its copyright and permission notice is reproduced in [NOTICE](NOTICE), along with a list of what this project takes from it.
+
+## Licence
+
+[MIT](LICENSE).
+
 ## Contact
 
 I migrate legacy Rails, PHP and .NET codebases to modern stacks, and I write up what I verified and what I did not.
