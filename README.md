@@ -19,11 +19,11 @@ After publishing the first version I went back and reviewed it properly. The tes
 | Database migrations | none | Alembic, checked against the models by a test |
 | Runs from a fresh clone | needs PostgreSQL | yes, on a local SQLite file |
 | Checked on PostgreSQL | no | migrations and a 39-step smoke test, in CI |
+| Known advisories in pinned dependencies | 27 | none |
 
-Two limits you should know about before relying on it:
+One limit you should know about before relying on it:
 
 - **PostgreSQL is checked by CI, through a smoke script.** The pytest suite runs on SQLite. On every pull request and every push to `main`, CI also applies the migrations to PostgreSQL 16, confirms they match the models, walks the main flow through the API (39 checks) and rolls back. That job passes. It is a smoke test, so behaviour it does not touch is unproven on PostgreSQL.
-- **The pinned dependencies are from 2024 and have known security advisories.** The suite also passes on the current releases, which have none on record. The case study lists the details.
 
 ## Run it
 

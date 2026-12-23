@@ -164,6 +164,9 @@ class TestTokenChecks:
         resp = await client.get(ACCOUNTS, headers={"Authorization": f"Bearer {token}"})
         assert resp.status_code == 401
 
+    # PyJWT 2.10+ warns when asked to sign with a key under 32 bytes. The old
+    # default was 23 bytes, and forging with it is the point of this test.
+    @pytest.mark.filterwarnings("ignore:The HMAC key is")
     async def test_token_signed_with_the_old_default_secret_rejected(
         self, client: AsyncClient, test_user
     ):
