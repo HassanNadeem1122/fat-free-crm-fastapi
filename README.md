@@ -4,6 +4,8 @@ A Python rewrite of the core of [Fat Free CRM](https://github.com/fatfreecrm/fat
 
 This repository is my own code. It is not a fork and contains no Rails code that runs. I wrote it by reading the upstream models, controllers and `db/schema.rb` at upstream commit `6ac8d4f`. Comments quote short upstream snippets, table and column names follow upstream's schema, and most ported patterns carry a comment naming the Rails code they stand in for.
 
+I did the review and the fixes described below working with Claude Code. The [case study](docs/CASE_STUDY.md) says what was checked and how.
+
 [![CI](https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/ci.yml/badge.svg)](https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/ci.yml)
 [![Dependency audit](https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/audit.yml/badge.svg)](https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/audit.yml)
 
