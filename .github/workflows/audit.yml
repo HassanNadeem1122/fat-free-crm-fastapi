@@ -1,0 +1,33 @@
+name: Dependency audit
+
+# Checks the pinned dependencies, and everything they install, against the
+# PyPI and OSV advisory databases. It is a separate workflow so a newly
+# published advisory shows up here and not as a failed test run.
+
+on:
+  push:
+    branches: [main]
+    paths: ["requirements*.txt", ".github/workflows/audit.yml"]
+  pull_request:
+    paths: ["requirements*.txt", ".github/workflows/audit.yml"]
+  schedule:
+    - cron: "17 6 * * 1" # Mondays, 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pip-audit:
+    name: pip-audit
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pip-audit==2.10.1
+      - name: Audit requirements-dev.txt and what it pulls in
+        run: python -m pip_audit -r requirements-dev.txt

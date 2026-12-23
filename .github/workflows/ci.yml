@@ -32,7 +32,10 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
       - run: python -m pip install -r requirements-dev.txt
-      - run: python -m pytest tests/ -q
+      - name: Run the tests under coverage
+        run: python -m coverage run -m pytest tests/ -q
+      - name: Coverage of the application code (fails under 90%)
+        run: python -m coverage report
 
   postgres:
     name: Migrations and smoke test (PostgreSQL 16)
