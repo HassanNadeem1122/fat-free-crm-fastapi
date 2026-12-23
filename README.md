@@ -258,4 +258,4 @@ Fat Free CRM is MIT-licensed. Its copyright and permission notice is reproduced 
 
 I migrate legacy Rails, PHP and .NET codebases to modern stacks, and I write up what I verified and what I did not.
 
-just1hassanhere@gmail.com
+Find me on GitHub: [HassanNadeem1122](https://github.com/HassanNadeem1122).
