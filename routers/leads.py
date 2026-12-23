@@ -11,7 +11,7 @@
 #   PATCH  /leads/:id          → update
 #   DELETE /leads/:id          → destroy (soft-delete + nullify contact.lead_id)
 #   PUT    /leads/:id/restore  → restore
-#   POST   /leads/:id/convert  → convert (Rails #convert action)
+#   POST   /leads/:id/convert  → convert (Rails: #promote; #convert only shows the form)
 #
 # Rails patterns preserved:
 #   save_with_permissions(params.permit!) → access + user_id from JWT
@@ -244,7 +244,7 @@ async def delete_lead(
     Rails: LeadsController#destroy
     Rails: has_one :contact, dependent: :nullify
       → sets contact.lead_id = NULL on lead deletion (not cascade delete!)
-    Rails: acts_as_paranoid sets deleted_at.
+    Sets deleted_at. Upstream's destroy deletes the row.
     """
     lead = await get_visible_or_404(db, Lead, lead_id, current_user)
 
@@ -271,7 +271,7 @@ async def restore_lead(
     db: AsyncSession = Depends(get_db),
     current_user: UserContext = Depends(get_current_user),
 ):
-    """Rails: lead.restore! (acts_as_paranoid)"""
+    """This port's own. Upstream has no restore."""
     lead = await get_deleted_or_404(db, Lead, lead_id, current_user)
     lead.restore()
     await db.commit()
@@ -281,7 +281,7 @@ async def restore_lead(
 
 # ---------------------------------------------------------------------------
 # POST /leads/:id/convert
-# Rails: LeadsController#convert (custom action)
+# Rails: LeadsController#promote (#convert is the GET action that shows the form)
 # ---------------------------------------------------------------------------
 @router.post("/{lead_id}/convert", response_model=ContactResponse)
 async def convert_lead(
@@ -291,7 +291,7 @@ async def convert_lead(
     current_user: UserContext = Depends(get_current_user),
 ):
     """
-    Rails: LeadsController#convert
+    Rails: LeadsController#promote
     The most involved Lead action.
 
     Rails flow:
@@ -354,7 +354,7 @@ async def convert_lead(
 
     # -------------------------------------------------------------------------
     # Step 2: Handle Account (create new or link existing)
-    # Rails: params[:account] in convert action
+    # Rails: params[:account] in the promote action
     # -------------------------------------------------------------------------
     account_id: Optional[int] = None
 
@@ -379,7 +379,7 @@ async def convert_lead(
 
     # -------------------------------------------------------------------------
     # Step 3: Create Opportunity (optional)
-    # Rails: params[:opportunity] in convert action
+    # Rails: params[:opportunity] in the promote action
     # -------------------------------------------------------------------------
     if payload.opportunity:
         opportunity = Opportunity(

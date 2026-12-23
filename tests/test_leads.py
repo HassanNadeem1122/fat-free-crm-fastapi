@@ -72,7 +72,7 @@ class TestLeadCreate:
 
 @pytest.mark.asyncio
 class TestLeadConvert:
-    """Rails: LeadsController#convert"""
+    """Rails: LeadsController#promote"""
 
     async def test_convert_lead_to_contact_only(self, client: AsyncClient, auth_headers: dict):
         """Rails: convert creates contact, marks lead as converted"""

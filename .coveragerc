@@ -1,0 +1,17 @@
+# Coverage settings for `coverage run -m pytest`.
+[run]
+source = .
+omit =
+    .venv/*
+    tests/*
+    migrations/*
+    scripts/*
+# SQLAlchemy's async layer switches greenlets. Without this, coverage loses
+# track of the lines that run after a switch and under-reports the routers
+# (82% instead of 94% when this was first measured).
+concurrency = greenlet,thread
+
+[report]
+show_missing = True
+# CI fails if coverage of the application code drops below this.
+fail_under = 90

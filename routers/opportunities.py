@@ -22,8 +22,9 @@
 #   scope :text_search (name LIKE|id=) → q= param, numeric ID match
 #   params[:related] = 'contact_X'    → contact_id / account_id in the body
 #
-# Not ported: the stage-change notification email
-# (OpportunityObserver#before_update), comments, the activity timeline.
+# Not ported: OpportunityObserver (probability set to 100 or 0 and campaign
+# revenue adjusted on won/lost), the assignment notification email, comments,
+# the activity timeline.
 # ---------------------------------------------------------------------------
 
 import math
@@ -320,8 +321,8 @@ async def update_opportunity(
     """
     Rails: OpportunitiesController#update
 
-    Rails also emails subscribers when the stage changes
-    (OpportunityObserver#before_update). That notification is not ported.
+    Rails also sets probability to 100 on won and 0 on lost, and adjusts the
+    campaign's revenue (OpportunityObserver#after_update). Neither is ported.
     """
     opp = await get_visible_or_404(db, Opportunity, opportunity_id, current_user)
 
@@ -372,7 +373,7 @@ async def delete_opportunity(
     current_user: UserContext = Depends(get_current_user),
 ):
     """
-    Rails: OpportunitiesController#destroy (acts_as_paranoid → deleted_at).
+    Rails: OpportunitiesController#destroy deletes the row. Here it sets deleted_at.
     The account link is kept so that a restore puts the opportunity back;
     the account's opportunities_count is recounted.
     """
@@ -391,7 +392,7 @@ async def restore_opportunity(
     db: AsyncSession = Depends(get_db),
     current_user: UserContext = Depends(get_current_user),
 ):
-    """Rails: opportunity.restore! (acts_as_paranoid)"""
+    """This port's own. Upstream has no restore."""
     opp = await get_deleted_or_404(db, Opportunity, opportunity_id, current_user)
     opp.restore()
     await recount_accounts(db, await linked_account_ids(db, opp))

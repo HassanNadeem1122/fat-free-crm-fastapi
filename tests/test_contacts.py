@@ -165,7 +165,7 @@ class TestContactDelete:
     """Rails: ContactsController#destroy"""
 
     async def test_soft_delete_contact(self, client: AsyncClient, auth_headers: dict):
-        """Rails: acts_as_paranoid — sets deleted_at, not hard delete"""
+        """Sets deleted_at, not a hard delete (this port's own; Rails deletes the row)."""
         create_resp = await client.post(BASE, json=make_contact_payload(), headers=auth_headers)
         cid = create_resp.json()["id"]
 
@@ -182,7 +182,7 @@ class TestContactDelete:
         assert show_resp.status_code == 404
 
     async def test_restore_contact(self, client: AsyncClient, auth_headers: dict):
-        """Rails: contact.restore! (acts_as_paranoid)"""
+        """Restore is this port's own; Rails has none."""
         create_resp = await client.post(BASE, json=make_contact_payload(), headers=auth_headers)
         cid = create_resp.json()["id"]
 

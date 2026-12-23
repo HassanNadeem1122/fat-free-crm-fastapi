@@ -22,10 +22,10 @@
 # query asks for it (routers/common.py:load_options), which keeps list
 # endpoints to a fixed number of queries and lets the same place filter
 # related records by who is asking.
-#   deleted_at (acts_as_paranoid)          → nullable DateTime; excluded in active scope
+#   deleted_at (column unused upstream)    → soft delete, this port's own
 #   counter_cache :contacts_count          → recounted from the join table (routers/common.py)
 #   counter_cache :opportunities_count     → recounted from the join table (routers/common.py)
-#   after_create :set_initial_subscriptions → SQLAlchemy @event.listens_for INSERT
+#   subscribed_users (serialized Array)    → after_insert hook stores the creator (this port's own)
 # ---------------------------------------------------------------------------
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ class AccountContact(Base):
     contact_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("contacts.id", ondelete="CASCADE"), index=True
     )
-    # Rails: acts_as_paranoid (soft-delete)
+    # Soft delete of the link row (this port's own; upstream deletes it)
     deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
@@ -108,7 +108,7 @@ class AccountOpportunity(Base):
     opportunity_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("opportunities.id", ondelete="CASCADE"), index=True
     )
-    # Rails: acts_as_paranoid (soft-delete)
+    # Soft delete of the link row (this port's own; upstream deletes it)
     deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
@@ -213,7 +213,7 @@ class Account(Base):
     mastodon: Mapped[Optional[str]] = mapped_column(String(128))
 
     # -------------------------------------------------------------------------
-    # Soft-delete (acts_as_paranoid)
+    # Soft delete (this port's own; upstream deletes the row)
     # Rails: scope :active -> { where(deleted_at: nil) }
     # Python: filter by `deleted_at.is_(None)` in queries
     # -------------------------------------------------------------------------
@@ -307,18 +307,18 @@ class Account(Base):
 
     @property
     def is_deleted(self) -> bool:
-        """Rails: acts_as_paranoid — record is soft-deleted if deleted_at is set."""
+        """True once soft_delete() has set deleted_at. Upstream has no soft delete."""
         return self.deleted_at is not None
 
     def soft_delete(self) -> None:
         """
-        Rails: account.destroy (with acts_as_paranoid) sets deleted_at = Time.now.
+        Rails: account.destroy removes the row. Here it only sets deleted_at.
         Call this instead of actually deleting the row.
         """
         self.deleted_at = utcnow()
 
     def restore(self) -> None:
-        """Rails: account.restore! clears deleted_at."""
+        """Clears deleted_at. This port's own: upstream has no restore."""
         self.deleted_at = None
 
     # =========================================================================
@@ -329,7 +329,7 @@ class Account(Base):
     @classmethod
     def scope_active(cls):
         """
-        Rails: default_scope { where(deleted_at: nil) } via acts_as_paranoid.
+        Excludes soft-deleted rows. Upstream has no such scope: it deletes rows.
         Returns a base select excluding soft-deleted records.
         """
         return select(cls).where(cls.deleted_at.is_(None))
@@ -375,7 +375,8 @@ class Account(Base):
 @event.listens_for(Account, "after_insert")
 def account_after_insert(mapper, connection, target: Account):
     """
-    Rails: after_create :subscribe_users
+    Not a Rails callback. Upstream adds subscribers through
+    EntitiesController#subscribe; this hook is this port's own.
     After creating an account, initialize subscribed_users to the owner.
     """
     if target.subscribed_users is None and target.user_id:

@@ -9,14 +9,14 @@
 #   POST   /accounts          → create
 #   PATCH  /accounts/:id      → update
 #   DELETE /accounts/:id      → destroy (soft-delete)
-#   PUT    /accounts/:id/restore → restore (acts_as_paranoid)
+#   PUT    /accounts/:id/restore → restore (this port's own; no Rails route)
 #
 # Rails patterns preserved:
 #   before_action :require_user         → JWT auth dependency
 #   respond_with(@account)              → FastAPI response model
 #   save_with_permissions               → access field + user_id set from JWT
-#   acts_as_paranoid destroy           → soft_delete() method
-#   Kaminari pagination                 → page/per_page query params
+#   account.destroy (deletes the row)  → soft_delete() sets deleted_at (this port's own)
+#   will_paginate pagination            → page/per_page query params
 #   ransack search                      → q= text search param
 #   scope :text_search                  → Account.scope_text_search()
 #   scope :created_by / :assigned_to   → filter query params
@@ -81,12 +81,12 @@ async def list_accounts(
     get_accounts is defined in EntitiesController and applies:
       - current_user visibility scoping
       - text search
-      - pagination via Kaminari
+      - pagination via will_paginate
 
     Every filter narrows the same query, so they combine.
     """
     # Rails: visibility scoping — "Public" OR owned/assigned to current_user,
-    # and acts_as_paranoid's default scope (not soft-deleted).
+    # and not soft-deleted (soft delete is this port's own).
     stmt = select(Account).where(live_and_visible(Account, current_user.user_id))
 
     # Rails: scope :text_search (ransack-powered)
@@ -105,10 +105,10 @@ async def list_accounts(
     if category:
         stmt = stmt.where(Account.category == category)
 
-    # Count total for pagination (Rails: @accounts.total_count)
+    # Count total for pagination (Rails: @accounts.total_entries)
     total = await count_rows(db, stmt)
 
-    # Paginate (Rails: .page(n).per(m)). The id tiebreaker keeps rows with the
+    # Paginate (Rails: .paginate(page: n, per_page: m)). The id tiebreaker keeps rows with the
     # same name in a fixed order, so a row cannot repeat or vanish across pages.
     stmt = (
         stmt.order_by(Account.name, Account.id)
@@ -166,7 +166,7 @@ async def create_account(
     account = Account(**payload.model_dump(), user_id=current_user.user_id)
     db.add(account)
 
-    # Rails: after_create :subscribe_users runs in the after_insert event hook.
+    # The after_insert hook stores the creator in subscribed_users.
     await db.commit()
     account = await get_visible_or_404(db, Account, account.id, current_user)
     return AccountResponse.model_validate(account)
@@ -203,7 +203,7 @@ async def update_account(
 
 # ---------------------------------------------------------------------------
 # DELETE /accounts/:id (soft delete)
-# Rails: AccountsController#destroy (acts_as_paranoid)
+# Rails: AccountsController#destroy (deletes the row; this port soft-deletes)
 # ---------------------------------------------------------------------------
 @router.delete("/{account_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_account(
@@ -213,7 +213,7 @@ async def delete_account(
 ):
     """
     Rails: AccountsController#destroy
-    Rails acts_as_paranoid: sets deleted_at instead of hard-deleting.
+    Sets deleted_at instead of deleting the row. Upstream deletes the row.
     Links to contacts and opportunities are kept, so restoring the account
     brings them back.
     """
@@ -224,7 +224,7 @@ async def delete_account(
 
 # ---------------------------------------------------------------------------
 # PUT /accounts/:id/restore
-# Rails: acts_as_paranoid provides #restore! via Paranoia gem
+# No Rails equivalent: upstream deletes the row and cannot restore it.
 # ---------------------------------------------------------------------------
 @router.put("/{account_id}/restore", response_model=AccountResponse)
 async def restore_account(
@@ -233,7 +233,7 @@ async def restore_account(
     current_user: UserContext = Depends(get_current_user),
 ):
     """
-    Rails: account.restore! (acts_as_paranoid)
+    This port's own. Upstream has no restore.
     Clears deleted_at to un-delete a soft-deleted account. Only someone who
     could see the account before it was deleted can restore it.
     """

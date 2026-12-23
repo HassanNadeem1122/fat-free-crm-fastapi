@@ -10,7 +10,8 @@
 #     Here pool_size, max_overflow are set on create_async_engine().
 #   - Rails auto-timestamp (created_at/updated_at) via ActiveRecord::Base
 #     is replicated via SQLAlchemy's func.now() server_default + onupdate.
-#   - Soft-delete (deleted_at) from Rails acts_as_paranoid is preserved
+#   - Soft delete (deleted_at) is this port's own: upstream has the column but
+#     deletes rows outright
 #     as a nullable DateTime column; filtering is done at query time.
 # ---------------------------------------------------------------------------
 

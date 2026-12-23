@@ -99,9 +99,9 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Fat Free CRM — FastAPI",
     description=(
-        "Core CRM API migrated from Ruby on Rails (Fat Free CRM) to Python FastAPI. "
-        "Provides full CRUD for Contacts, Leads, Accounts, and Opportunities "
-        "with all original business logic preserved."
+        "API for four Fat Free CRM modules (accounts, contacts, leads and "
+        "opportunities), rewritten from Ruby on Rails in FastAPI. "
+        "The README lists what is not ported."
     ),
     version="1.0.0",
     docs_url="/api/docs",       # Rails: /rails/info/routes

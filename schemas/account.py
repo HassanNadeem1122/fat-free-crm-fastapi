@@ -199,10 +199,10 @@ class AccountResponse(BaseModel):
 
 # ---------------------------------------------------------------------------
 # List / paginated response
-# Rails: @accounts = Account.page(n).per(m) → Kaminari pagination
+# Rails: @accounts.paginate(page: n, per_page: m) → will_paginate
 # ---------------------------------------------------------------------------
 class AccountList(BaseModel):
-    """Paginated list of accounts. Rails: will_paginate / kaminari response."""
+    """Paginated list of accounts. Rails: a will_paginate collection."""
 
     items: List[AccountResponse]
     total: int

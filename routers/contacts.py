@@ -298,7 +298,7 @@ async def delete_contact(
     current_user: UserContext = Depends(get_current_user),
 ):
     """
-    Rails: ContactsController#destroy (acts_as_paranoid → sets deleted_at).
+    Rails: ContactsController#destroy deletes the row. Here it sets deleted_at.
     The contact keeps its account link so that a restore puts it back; the
     account's contacts_count is recounted so it stops counting the contact.
     """
@@ -310,7 +310,7 @@ async def delete_contact(
 
 # ---------------------------------------------------------------------------
 # PUT /contacts/:id/restore
-# Rails: acts_as_paranoid restore
+# No Rails equivalent: upstream deletes the row and cannot restore it.
 # ---------------------------------------------------------------------------
 @router.put("/{contact_id}/restore", response_model=ContactResponse)
 async def restore_contact(
@@ -318,7 +318,7 @@ async def restore_contact(
     db: AsyncSession = Depends(get_db),
     current_user: UserContext = Depends(get_current_user),
 ):
-    """Rails: contact.restore! — clears deleted_at."""
+    """Clears deleted_at. This port's own: upstream has no restore."""
     contact = await get_deleted_or_404(db, Contact, contact_id, current_user)
     contact.restore()
     await recount_accounts(db, await linked_account_ids(db, contact))

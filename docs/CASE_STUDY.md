@@ -2,41 +2,41 @@
 
 I published this project as a migration showcase. Its README said "Full test suite. Zero shortcuts." When I later installed it from a fresh clone and ran the tests, 1 passed and 43 failed.
 
-Here is what the review found, what I changed, the evidence for each change, and what is still open. Every number came from a command I ran, and the last section lists what I could not check.
+Here is what the review found, what I changed, the evidence for each change, and what is still open. The numbers came from commands run during the review. CI reproduces some of them on every push, and "Which numbers CI reproduces" below says which. The last section lists what I could not check.
 
 I did the review and the fixes working with Claude Code. The commits carry its co-author line.
 
 ## Summary
 
-| | Before (`main`, commit `f8fea12`) | After (branch `portfolio-hardening`) |
+| | Before (commit `f8fea12`) | After (`main`, pull requests #1 and #2) |
 |---|---|---|
 | Test suite | 43 failed, 1 passed | 142 passed |
 | Number of tests | 44 | 142 |
-| Line coverage of the application code | not measurable, the suite did not pass | 94% |
+| Line coverage of the application code | not measurable, the suite did not pass | 94% (CI fails below 90%) |
 | Access rules tested with two users | no | yes |
 | SQL statements per list request | 8 to 18 | 5 or 6 |
 | Migrations | none, although the README named Alembic | one Alembic revision, checked by a test |
 | Fresh clone runs | only with PostgreSQL set up | yes, on a local SQLite file |
 | Checked on PostgreSQL | no | migration and a 39-step smoke test, in CI |
-| Known advisories in pinned dependencies | 27 in 4 packages | none, after a separate upgrade |
+| Known advisories in installed dependencies | 27 in 4 packages on 22 December 2026 | none on 23 December 2026, rechecked weekly in CI |
 
 ## Why the suite failed
 
 Three separate problems sat on top of each other. Fixing one only exposed the next.
 
-1. The test fixture signed a login token for user 1, but nothing created that user. Every authenticated request came back 401.
-2. Primary keys were declared `BigInteger`. PostgreSQL numbers those automatically. SQLite only does that for `INTEGER PRIMARY KEY`, so every insert in the SQLite test database failed with `NOT NULL constraint failed`.
+1. The test fixture signed a login token for user 1, but the fixture that creates that user was never requested by any test. Every authenticated request came back 401.
+2. Primary keys were declared `BigInteger`. PostgreSQL numbers those automatically. SQLite only does that for `INTEGER PRIMARY KEY`, so every insert into the entity and join tables failed with `NOT NULL constraint failed`. (`users` had a plain integer key and was not affected.)
 3. Each test ran inside a transaction that was rolled back afterwards. The routes commit, and a commit ends that transaction, so rows leaked from one test into the next.
 
 The new harness gives each test its own in-memory database, turns on foreign-key enforcement, and talks to the app through the same session-per-request pattern the app uses in production. With only that fixed, the original 44 tests gave 41 passed and 3 failed. Those three were real bugs in the application.
 
 ## How I reviewed it
 
-I read every file against the upstream Rails models, controllers and `db/schema.rb` (upstream commit `6ac8d4f`). For each defect I wrote a test that failed, committed the tests, and then fixed the code. The branch keeps that order, so you can check out any step and see the count for yourself.
+I read every file against the upstream Rails models, controllers and `db/schema.rb` (upstream commit `6ac8d4f`). For each defect in the first pass I wrote a test that failed, committed the tests (`bc3ab4e`), and then fixed the code (`59a23ca`), so you can check out either step and see the count for yourself. The second-pass commit `809ce63` holds its tests and fixes together.
 
-I also ran an independent automated code-health scan (CoalMine's rot-canary) over the original code. It confirmed 48 findings, most of them by running the code, and they matched the list I had built by hand.
+I also had a code-health scanner go over the original code as a second pass, separate from my own reading. The scanner is rot-canary, from the CoalMine plugin for Claude Code. It is automated and AI-driven, not an outside human reviewer. It reported 48 confirmed findings, most of them reproduced by running the code, and they matched the list I had built by hand. Its report is not in the repository.
 
-Once the fixes were in, I ran three more scans over the finished code: one for work that grows with the data, one for drift between the models, the migration, upstream's schema and the first version's API, and one for code that is hard to test or has no test. "Second pass" below covers what they found. A dependency audit with `pip-audit` is under "Dependencies".
+Once the fixes were in, I ran three more scans from the same plugin over the finished code: one for work that grows with the data, one for drift between the models, the migration, upstream's schema and the first version's API, and one for code that is hard to test or has no test. "Second pass" below covers what they found. A dependency audit with `pip-audit` is under "Dependencies".
 
 ## What was wrong and what changed
 
@@ -81,7 +81,7 @@ Tests: `tests/test_regressions.py`, one test per defect.
 
 ### Queries
 
-Every list endpoint triggered lazy loads. The count did not grow with the data, so this was not the classic N+1, but each request ran far more statements than it needed.
+Every relationship was `lazy="selectin"`, so each list request eagerly loaded every related record, and those records' relationships in turn. The count did not grow with the data, so this was not the classic N+1, but each request ran far more statements than it needed.
 
 | Request | Statements before | Statements after |
 |---|---|---|
@@ -90,9 +90,9 @@ Every list endpoint triggered lazy loads. The count did not grow with the data, 
 | `GET /leads` | 8 | 5 |
 | `GET /opportunities` | 17 | 5 |
 
-I measured the "before" column on the original code with the repaired harness, at 3 and at 12 accounts, and got the same counts both times. `tests/test_query_counts.py` now fails if a count changes or starts to grow with the data.
+I measured the "before" column on the original code with the repaired harness, at 3 and at 12 accounts, and got the same counts both times. I used a throwaway script that counted statements the way the test does. That script is not in the repository, so you cannot rerun the "before" column from here. The "after" column is checked on every CI run: `tests/test_query_counts.py` fails if a count changes or starts to grow with the data.
 
-These are statement counts. I have not measured response times and make no claim about speed.
+These are statement counts, not response times. This document makes no claim about speed.
 
 All relationships are now `lazy="raise"` and loaded explicitly, so a forgotten load raises an error instead of running a hidden query.
 
@@ -103,7 +103,7 @@ All relationships are now `lazy="raise"` and loaded explicitly, so a forgotten l
 - **Four routers repeated the same logic.** The visibility rule, loaders, linking and vCard helpers now live in `routers/common.py`.
 - **Errors had three shapes.** Every error is now `{"error": ...}`, with `"errors"` added for field messages.
 - **passlib** has had no release since 2020, and its version check fails against bcrypt 4.1 and later. The code now calls bcrypt directly. I checked that a hash written by passlib still verifies.
-- **Unused packages.** `passlib` and `pydantic-settings` were installed and never imported. Both are gone from `requirements.txt`, and test tools moved to `requirements-dev.txt`.
+- **Unused packages.** `pydantic-settings` was installed and never imported, and `passlib` became unused once the code called bcrypt directly. Both are gone from `requirements.txt`, and test tools moved to `requirements-dev.txt`.
 - **Apple Silicon install.** SQLAlchemy 2.0 only installs `greenlet` automatically on some CPU types, and its list leaves out `arm64`. The async engine cannot start without it. `requirements.txt` now asks for `sqlalchemy[asyncio]`. I confirmed the gap by reading SQLAlchemy's package metadata. I do not have a Mac to reproduce the failure on.
 
 ### Second pass
@@ -141,7 +141,7 @@ Check out a commit, install its requirements and run `pytest tests/ -q`.
 
 | Commit | What it adds | Result |
 |---|---|---|
-| `f8fea12` (`main`) | the first version | 43 failed, 1 passed |
+| `f8fea12` | the first version | 43 failed, 1 passed |
 | `987ad2e` | working test harness | 3 failed, 41 passed |
 | `bc3ab4e` | 75 new tests, no fixes yet | 63 failed, 56 passed |
 | `59a23ca` | the fixes | 119 passed |
@@ -149,12 +149,14 @@ Check out a commit, install its requirements and run `pytest tests/ -q`.
 | `e271f3a` | CI, smoke test, requirements cleanup | 121 passed |
 | `809ce63` | second-pass fixes and 21 more tests | 142 passed |
 
-All runs: Python 3.12 on Windows 11, the original 2024 dependency versions, SQLite. CI repeated the last one on Linux with Python 3.11 and 3.12: 142 passed on each.
+These are local runs: Python 3.12 on Windows 11, the original dependency versions (releases from 2023 and 2024), SQLite. No CI existed for the early commits, so the only way to check a row is to repeat it. CI first ran on `8b3850d`, on Linux with Python 3.11 and 3.12: 142 passed on each.
 
 ### Other checks
 
-- **Clean install.** I built a new virtual environment from `requirements-dev.txt` alone and ran the suite in it at `e271f3a`: 121 passed. The same environment gives 142 passed at the branch head.
-- **Coverage.** The suite runs 94% of the application's lines (1,794 statements, 112 not run), and 95% or more of every router. Most of the lines it misses are model scope methods that nothing calls. I measured this with coverage.py and its greenlet setting turned on. Without that setting it reports 82%, because it loses track of lines that run after SQLAlchemy switches greenlets.
+I ran these by hand during the review, except where the line says CI.
+
+- **Clean install.** I built a new virtual environment from `requirements-dev.txt` alone and ran the suite in it at `e271f3a`: 121 passed. The same environment gives 142 passed once the second-pass commits are in.
+- **Coverage.** The suite runs 94% of the application's lines (1,794 statements, 112 not run), and 95% or more of every router. Most of the lines it misses are model scope methods that nothing calls. I measured this with coverage.py and its greenlet setting turned on. Without that setting it reports 82%, because it loses track of lines that run after SQLAlchemy switches greenlets. Those figures are from a local run. CI now measures coverage on every run with the settings in `.coveragerc`, prints the table in its log and fails below 90%.
 - **Live server.** I started the app with uvicorn and no configuration, then registered, created an account and a lead, converted the lead, and read the dashboard and a vCard over HTTP.
 - **Smoke script.** `scripts/smoke_test.py` makes 39 checks through the API after `alembic upgrade head`. It passes on SQLite, twice in a row against the same database.
 - **Migrations.** Upgrade, `alembic check` and downgrade run clean on SQLite locally.
@@ -163,18 +165,18 @@ All runs: Python 3.12 on Windows 11, the original 2024 dependency versions, SQLi
 
 ### Dependencies
 
-The first version pinned its dependencies to releases from 2024. `pip-audit` on those versions reported 27 distinct advisories in 4 packages (run on 22 December 2026):
+The first version pinned its dependencies to releases from 2023 and 2024. `pip-audit` on what those pins installed reported 27 distinct advisories in 4 packages (run on 22 December 2026):
 
-| Package | Pinned | Advisories | Fixed in |
+| Package | Installed | Advisories | Fixed in |
 |---|---|---|---|
 | PyJWT | 2.8.0 | 15 | 2.15.0 |
 | Starlette (via FastAPI 0.111.0) | 0.37.2 | 7 | 1.3.1 |
 | orjson (via FastAPI 0.111.0) | 3.13.0 | 4 | no fixed release listed |
 | pytest | 8.2.0 | 1 | 9.0.3 |
 
-I did not work out which of these the application could actually reach.
+Starlette and orjson were not pinned in `requirements.txt`. FastAPI installed them, and they carried 11 of the 27 advisories. I did not work out which of the 27 the application could actually reach. The audit output is not in the repository, and advisory databases change, so a rerun against the old pins may give a different count.
 
-I kept the upgrade out of the bug-fix branch. Moving FastAPI across 57 minor releases and Starlette across a major version deserved its own review, so it went in as a second pull request once the fixes were merged.
+I kept the upgrade out of the bug-fix branch. Moving FastAPI across 57 minor releases and Starlette across a major version deserved its own review, so it went in as pull request #2, after the fixes were merged.
 
 | Package | Before | After |
 |---|---|---|
@@ -197,27 +199,45 @@ The application code did not change for the upgrade. The only edits besides the 
 
 What I checked, in a new virtual environment built from `requirements-dev.txt` alone:
 
-- The suite: 142 passed, with no warnings. It also passes with deprecation warnings turned into errors.
+- The suite: 142 passed, with no warnings. `pytest.ini` now turns deprecation warnings into errors, so every CI run checks that too.
 - Migrations up, `alembic check`, the 39 smoke checks and the downgrade, on SQLite.
 - A live uvicorn server: health, API docs, register, create and list over HTTP.
-- `pip-audit` on all 35 installed packages: no known vulnerabilities (run on 23 December 2026). FastAPI no longer installs orjson.
+- `pip-audit` on every installed package (35 on Windows): no known vulnerabilities (run on 23 December 2026). FastAPI no longer installs orjson.
 
 CI repeats the suite on Python 3.11 and 3.12 and the PostgreSQL job against the new versions on every pull request, so the asyncpg and SQLAlchemy upgrades are exercised on PostgreSQL there and not on my machine.
 
-An audit is a snapshot. New advisories will be published against these versions too, and nothing in the repository re-runs the audit on a schedule.
+An audit is a snapshot, and new advisories will be published against these versions too. The `Dependency audit` workflow (`.github/workflows/audit.yml`) reruns `pip-audit` every Monday and whenever a requirements file changes. It is separate from the test workflow, so a new advisory shows up there and not as a failed test run.
+
+### Which numbers CI reproduces
+
+On every pull request and every push to `main`:
+
+- 142 tests passing, on Python 3.11 and 3.12, with deprecation warnings as errors.
+- Line coverage of the application code, with a 90% floor.
+- The "after" statement counts per request.
+- The migration, `alembic check`, the 39 smoke checks and the downgrade on PostgreSQL 16.
+- The dependency audit, also weekly.
+
+Not reproduced by CI, and not backed by a file in the repository:
+
+- The test counts for commits before `8b3850d`. You can repeat them by checking out the commit.
+- The "before" statement counts.
+- The 27 advisories at the old pins.
+- The scanner findings, including the count of 48 and the 400-row response test.
+- The clean install, the live uvicorn check, pyflakes and everything else run on my Windows machine.
 
 ## What is not done or not verified
 
 - **PostgreSQL beyond the smoke test.** The machine I worked on has neither PostgreSQL nor Docker, so PostgreSQL runs only in CI, and only the migration and the 39 smoke checks run there. Two things the scans flagged are still open. Foreign-key columns are `INTEGER` while the keys they point at are `BIGINT`, which mirrors upstream's schema and works in the smoke test, but an id above 2,147,483,647 is untested. And values that overflow a column may fail differently than on SQLite.
 - **The pytest suite itself only runs on SQLite.** Its fixtures insert users with fixed ids, which would collide with PostgreSQL sequences. The smoke script is the PostgreSQL check.
 - **Platforms.** Run on Windows locally and on Linux in CI. Not run on macOS.
-- **No scheduled dependency audit.** The pins are current as of 23 December 2026 and nothing checks them again automatically.
 - **Parity with Rails.** I matched behaviour by reading the Rails source. I did not run Fat Free CRM next to this port and compare responses, so there is no differential test.
 - **Response headers under a real server.** The vCard filename is sanitized and tested through the ASGI test client. I did not test how uvicorn treats a CR or LF in that header.
-- **Speed.** Not measured.
+- **Speed.** This document makes no speed claim, and nothing was timed against the Rails app.
 - **Shared access** behaves like Private, because the permissions table is not ported.
 - **Sessions.** Tokens last 24 hours. Logout does not revoke them, there are no refresh tokens, and login has no rate limit.
-- **Not ported:** campaigns, tasks, emails, comments, the activity timeline, the admin area, tags, custom fields, the stage-change email, six newer social columns on contacts and leads, and the `role` column on the contact-opportunity link.
+- **Not ported:** campaigns, tasks, emails, comments, the activity timeline, the admin area, tags, custom fields, the assignment notification email, rejecting a lead, subscribing to a record, validation of account categories, six newer social columns on contacts and leads, and the `role` column on the contact-opportunity link.
+- **Behaviour that differs from upstream.** Delete is a soft delete here and restore exists; upstream deletes the row and has no restore. An administrator sees every record upstream and gets no special treatment here. Upstream sets probability to 100 or 0 and adjusts campaign revenue when an opportunity is won or lost; this port does neither. The weighted amount leaves out the discount, which upstream subtracts first. The dashboard also lists opportunities you created and assigned to someone else, which upstream's does not. Upstream ships with sign-up turned off; here anyone can register.
 - **No licence file.** The repository does not yet say how others may use it.
 
 ### Found by the scans and left as they are
@@ -225,12 +245,12 @@ An audit is a snapshot. New advisories will be published against these versions 
 None of these is fixed. Several need a schema change or a design decision, and I did not want to make those inside a bug-fix branch.
 
 - **Embedded lists are unbounded.** An account response carries all of its contacts and opportunities. In a test with 400 of each, `GET /accounts?per_page=1` returned all 800 in one 57 KB response. `per_page` limits accounts, not what each account embeds. Update and delete load the same lists before they do their work.
-- **No index serves the list sort or most filters.** Lists sort by name, and filter on `deleted_at`, `access`, `status` and `stage`, and none of those columns is indexed. Text search is `LIKE '%term%'`, which no ordinary index can serve. Adding indexes means a second migration.
+- **No index serves the name sorts or most filters.** Accounts sort by name, contacts and leads by last and first name, and opportunities by id. Lists filter on `deleted_at`, `access`, `status` and `stage`. No index leads with a name column or with any of those filter columns. Text search is `LIKE '%term%'`, which no ordinary index can serve. Adding indexes means a second migration.
 - **Every list request counts the whole filtered set** to report `total`, and `page` has no upper limit.
 - **Counters are recounted on every link change,** so the cost grows with the number of links on that account.
 - **The migration sets no database defaults** for required columns such as `access` and `rating`. The application supplies them. An insert made outside the application would fail on PostgreSQL. Upstream's schema has those defaults.
 - **`users` is a small stand-in for Devise's table,** not a port of it: 10 columns, no username, no sign-in tracking, no password reset. Its key is a 32-bit integer where the other tables use 64-bit.
-- **Join tables are stricter than upstream.** Each pair is unique here. Upstream allows a soft-deleted link and a live one for the same pair, so data in that state would not load.
+- **Join tables are stricter than upstream.** Each pair is unique here. Upstream's index on each pair is not unique, so duplicate pairs in imported data would not load.
 - **Unique indexes on contacts, leads and opportunities are missing.** Upstream has one per table on owner, name and `deleted_at`. Only the accounts one is ported.
 - **Lists that an administrator can edit upstream are fixed in code,** as are the pool size and the token lifetime.
 - **Configuration is read when a module is imported.** The database URL, the signing key and the CORS origins cannot be changed afterwards, which is why the migration test runs Alembic in a child process.
