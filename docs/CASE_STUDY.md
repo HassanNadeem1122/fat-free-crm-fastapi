@@ -238,7 +238,6 @@ Not reproduced by CI, and not backed by a file in the repository:
 - **Sessions.** Tokens last 24 hours. Logout does not revoke them, there are no refresh tokens, and login has no rate limit.
 - **Not ported:** campaigns, tasks, emails, comments, the activity timeline, the admin area, tags, custom fields, the assignment notification email, rejecting a lead, subscribing to a record, validation of account categories, six newer social columns on contacts and leads, and the `role` column on the contact-opportunity link.
 - **Behaviour that differs from upstream.** Delete is a soft delete here and restore exists; upstream deletes the row and has no restore. An administrator sees every record upstream and gets no special treatment here. Upstream sets probability to 100 or 0 and adjusts campaign revenue when an opportunity is won or lost; this port does neither. The weighted amount leaves out the discount, which upstream subtracts first. The dashboard also lists opportunities you created and assigned to someone else, which upstream's does not. Upstream ships with sign-up turned off; here anyone can register.
-- **No licence file.** The repository does not yet say how others may use it.
 
 ### Found by the scans and left as they are
 
