@@ -10,8 +10,8 @@ No Fat Free CRM code runs here, but this project takes the following from it:
   - table, column and index names from db/schema.rb
   - the default status, source and stage lists from
     config/settings.default.yml
-  - short Ruby snippets quoted in code comments, and one in the README banner,
-    to show what each piece of Python stands in for
+  - short Ruby snippets quoted in code comments to show what each piece of
+    Python stands in for
 
 Fat Free CRM is distributed under the MIT License. Its copyright and
 permission notice is reproduced below, as that license requires.

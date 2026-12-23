@@ -1,10 +1,8 @@
 # Case study: reviewing my own port
 
-I published this project as a migration showcase. Its README said "Full test suite. Zero shortcuts." When I later installed it from a fresh clone and ran the tests, 1 passed and 43 failed.
+I published this project as a migration showcase. Its README said "Full test suite. Zero shortcuts." Later I installed it from a fresh clone and ran the tests. 43 failed and 1 passed.
 
-Here is what the review found, what I changed, the evidence for each change, and what is still open. The numbers came from commands run during the review. CI reproduces some of them on every push, and "Which numbers CI reproduces" below says which. The last section lists what I could not check.
-
-I did the review and the fixes working with Claude Code. The commits carry its co-author line.
+This is what I found, what I changed, how I checked it and what's still open. I did the review and the fixes with Claude Code, and the commits say so.
 
 ## Summary
 
@@ -22,66 +20,66 @@ I did the review and the fixes working with Claude Code. The commits carry its c
 
 ## Why the suite failed
 
-Three separate problems sat on top of each other. Fixing one only exposed the next.
+Three problems were stacked, so fixing one only showed the next.
 
-1. The test fixture signed a login token for user 1, but the fixture that creates that user was never requested by any test. Every authenticated request came back 401.
-2. Primary keys were declared `BigInteger`. PostgreSQL numbers those automatically. SQLite only does that for `INTEGER PRIMARY KEY`, so every insert into the entity and join tables failed with `NOT NULL constraint failed`. (`users` had a plain integer key and was not affected.)
-3. Each test ran inside a transaction that was rolled back afterwards. The routes commit, and a commit ends that transaction, so rows leaked from one test into the next.
+1. The tests signed a login token for user 1, but no test asked for the fixture that creates that user. Every logged-in request got a 401.
+2. Primary keys were `BigInteger`. PostgreSQL numbers those for you. SQLite only does it for `INTEGER PRIMARY KEY`, so inserts into the entity and join tables failed with `NOT NULL constraint failed`. The `users` table had a plain integer key and was fine.
+3. Each test ran in a transaction that got rolled back at the end. The routes commit, which ends that transaction, so rows leaked into the next test.
 
-The new harness gives each test its own in-memory database, turns on foreign-key enforcement, and talks to the app through the same session-per-request pattern the app uses in production. With only that fixed, the original 44 tests gave 41 passed and 3 failed. Those three were real bugs in the application.
+Now each test gets its own in-memory database with foreign keys on, and talks to the app the way production does. With only that fixed, the original 44 tests gave 41 passed and 3 failed. Those 3 were real bugs in the app.
 
 ## How I reviewed it
 
-I read every file against the upstream Rails models, controllers and `db/schema.rb` (upstream commit `6ac8d4f`). For each defect in the first pass I wrote a test that failed, committed the tests (`bc3ab4e`), and then fixed the code (`59a23ca`), so you can check out either step and see the count for yourself. The second-pass commit `809ce63` holds its tests and fixes together.
+I read every file against Fat Free CRM's models, controllers and `db/schema.rb` at commit `6ac8d4f`. In the first pass I wrote a failing test for each defect and committed those as `bc3ab4e`, then fixed the code in `59a23ca`. You can check out either one and count. The second pass has its tests and fixes together in `809ce63`.
 
-I also had a code-health scanner go over the original code as a second pass, separate from my own reading. The scanner is rot-canary, from the CoalMine plugin for Claude Code. It is automated and AI-driven, not an outside human reviewer. It reported 48 confirmed findings, most of them reproduced by running the code, and they matched the list I had built by hand. Its report is not in the repository.
+I also ran a scanner over the original code. It's called rot-canary and comes with the CoalMine plugin for Claude Code, so it's an AI tool and not an outside reviewer. It confirmed 48 findings, mostly by running the code, and they matched the list I already had. The report isn't in the repo.
 
-Once the fixes were in, I ran three more scans from the same plugin over the finished code: one for work that grows with the data, one for drift between the models, the migration, upstream's schema and the first version's API, and one for code that is hard to test or has no test. "Second pass" below covers what they found. A dependency audit with `pip-audit` is under "Dependencies".
+After the fixes I ran three more scans from the same plugin. They looked for work that grows with the data, for drift from upstream and from the first version's API, and for code with no tests. That's the second pass below.
 
 ## What was wrong and what changed
 
 ### Access control
 
-These are the ones I would least want a client to find.
+These are the ones I'd least want a client to find.
 
-- **Restore ignored ownership.** `PUT /contacts/{id}/restore` looked the record up by id alone. Any logged-in user could restore another user's Private record and read it in the response. Restore now applies the same rule as a normal read.
-- **Linked ids were never checked.** `account_id`, `contact_id` and `lead_id` on create, update, link and convert were accepted as given. A user could attach their own contact to someone else's Private account and read that account's name back. Every linked record must now be visible to the caller.
-- **Embedded records leaked.** An account response lists its contacts and opportunities. That list was not filtered, so Private and soft-deleted records showed up inside a Public parent. Embedded records now follow the same rule.
-- **Unlinking had no check at all.** `DELETE /accounts/{id}/contacts/{contact_id}` worked on any account.
-- **The token signing key had a public default.** With `JWT_SECRET` unset, the app signed tokens with the string `CHANGE_ME_IN_PRODUCTION`, so anyone who read the source could forge a login. An unset key now means a random key per process. A short or placeholder key stops the app from starting.
-- **Registration accepted an empty password.** Passwords now need 8 characters and may not exceed bcrypt's 72-byte limit.
-- **CORS allowed every origin with credentials.** Origins now come from `CORS_ORIGINS` and default to none.
+- Restore only looked at the id. Any logged-in user could restore someone else's Private record and read it. It now follows the same rule as a normal read.
+- `account_id`, `contact_id` and `lead_id` were never checked. You could attach your contact to someone else's Private account and read the account's name back. You now have to be able to see any record you link to.
+- An account response lists its contacts and opportunities, and that list wasn't filtered. Private and deleted records showed up inside a Public account. They don't any more.
+- `DELETE /accounts/{id}/contacts/{contact_id}` worked on any account.
+- With `JWT_SECRET` unset, tokens were signed with `CHANGE_ME_IN_PRODUCTION`. Anyone who read the source could forge a login. Now an unset key means a random one per process, and a short or placeholder key stops the app from starting.
+- You could register with an empty password. The minimum is now 8 characters, and the maximum is bcrypt's 72 bytes.
+- CORS allowed every origin with credentials. Origins now come from `CORS_ORIGINS`, and there are none by default.
 
-Tests: `tests/test_authorization.py` and `tests/test_auth.py`.
+The tests are in `tests/test_authorization.py` and `tests/test_auth.py`.
 
 ### Requests that returned a 500
 
-- Creating a contact with a business address. The code imported a module that did not exist.
-- Reading any account that had an opportunity with a close date. The schema typed the date as text.
-- `GET /contacts/{id}/opportunities`, which hit a recursion error serializing raw ORM objects.
-- Moving a contact or opportunity back to an account it had belonged to before.
-- Changing a contact's account after it had been linked to two accounts.
-- vCard export for a name outside Latin-1, such as "Łukasz". vCard values were also not escaped.
-- Assigning a record to a user id that does not exist, or linking an unknown account or contact.
-- Values longer than their column, such as a website that grew past the limit once `https://` was added.
+- Creating a contact with a business address, because the code imported a module that didn't exist.
+- Reading an account that had an opportunity with a close date. The schema had the date as text.
+- `GET /contacts/{id}/opportunities`, which hit a recursion error on raw ORM objects.
+- Moving a contact or opportunity back to an account it used to belong to.
+- Changing a contact's account after it had been linked to two.
+- Exporting a vCard for a name like "Łukasz". The values weren't escaped either.
+- Assigning a record to a user who doesn't exist, or linking an unknown account or contact.
+- Values too long for their column, like a website that went over the limit once `https://` was added.
 
-Each of these now returns a 4xx with a message, or works. The contact and lead email columns went from 64 to 254 characters to match upstream.
+They all work now or return a 4xx with a message. I also widened the contact and lead email columns from 64 to 254 characters to match upstream.
 
 ### Wrong results
 
-- The `state` and `stage` filters replaced the whole query, which silently dropped the text search. Filters now combine.
-- PATCH ignored `null`, so no field could ever be cleared.
-- A discount was only compared with the amount if both arrived in the same request.
-- Unlinking a contact from an account never deleted the link, because the delete was an un-awaited coroutine, but it still lowered the counter.
-- `contacts_count` and `opportunities_count` drifted on delete, restore and convert. They are now recounted from the join tables instead of nudged up and down.
+- The `state` and `stage` filters threw away the text search. They now combine.
+- PATCH ignored `null`, so you could never clear a field.
+- A discount was only checked against the amount if you sent both together.
+- Unlinking a contact never deleted the link because the delete wasn't awaited. The counter still went down.
+- `contacts_count` and `opportunities_count` drifted after deletes, restores and conversions. They're now recounted from the join tables.
 - Searching for `%` matched every row.
-- `comment_body` on a lead was accepted and thrown away. Comments are not ported, so the API now refuses the field instead of pretending.
+- `comment_body` on a lead was accepted and thrown away. Comments aren't ported, so the API now refuses it.
 
-Tests: `tests/test_regressions.py`, one test per defect.
+`tests/test_regressions.py` has a test for each.
 
 ### Queries
 
-Every relationship was `lazy="selectin"`, so each list request eagerly loaded every related record, and those records' relationships in turn. The count did not grow with the data, so this was not the classic N+1, but each request ran far more statements than it needed.
+Every relationship was `lazy="selectin"`, so each list loaded every related record and then their relations too. The count didn't grow with the data, so it wasn't the usual N+1, but it was far more than needed.
 
 | Request | Statements before | Statements after |
 |---|---|---|
@@ -90,56 +88,52 @@ Every relationship was `lazy="selectin"`, so each list request eagerly loaded ev
 | `GET /leads` | 8 | 5 |
 | `GET /opportunities` | 17 | 5 |
 
-I measured the "before" column on the original code with the repaired harness, at 3 and at 12 accounts, and got the same counts both times. I used a throwaway script that counted statements the way the test does. That script is not in the repository, so you cannot rerun the "before" column from here. The "after" column is checked on every CI run: `tests/test_query_counts.py` fails if a count changes or starts to grow with the data.
+I measured the old numbers on the original code with the repaired tests, once with 3 accounts and once with 12, and got the same counts. That script was a throwaway and isn't in the repo. CI checks the new numbers through `tests/test_query_counts.py`.
 
-These are statement counts, not response times. This document makes no claim about speed.
+These are statement counts. I'm not claiming anything about speed.
 
-All relationships are now `lazy="raise"` and loaded explicitly, so a forgotten load raises an error instead of running a hidden query.
+Relationships are now `lazy="raise"` and loaded on purpose. If you forget one you get an error.
 
 ### Setup and structure
 
-- **No migrations existed.** The README named Alembic and `requirements.txt` installed it, but the only way to get a schema was `create_all` at startup. There is now an initial revision, and `tests/test_migrations.py` upgrades an empty database, runs `alembic check` to confirm the models and migrations agree, and downgrades again.
-- **A fresh clone needed PostgreSQL.** With `DATABASE_URL` unset the app now uses a local SQLite file and logs a warning.
-- **Four routers repeated the same logic.** The visibility rule, loaders, linking and vCard helpers now live in `routers/common.py`.
-- **Errors had three shapes.** Every error is now `{"error": ...}`, with `"errors"` added for field messages.
-- **passlib** has had no release since 2020, and its version check fails against bcrypt 4.1 and later. The code now calls bcrypt directly. I checked that a hash written by passlib still verifies.
-- **Unused packages.** `pydantic-settings` was installed and never imported, and `passlib` became unused once the code called bcrypt directly. Both are gone from `requirements.txt`, and test tools moved to `requirements-dev.txt`.
-- **Apple Silicon install.** SQLAlchemy 2.0 only installs `greenlet` automatically on some CPU types, and its list leaves out `arm64`. The async engine cannot start without it. `requirements.txt` now asks for `sqlalchemy[asyncio]`. I confirmed the gap by reading SQLAlchemy's package metadata. I do not have a Mac to reproduce the failure on.
+- The README mentioned Alembic but there were no migrations. There's one now, and a test upgrades an empty database, runs `alembic check` and downgrades again.
+- A fresh clone needed PostgreSQL. It now falls back to a local SQLite file and logs a warning.
+- Four routers repeated the same logic. It lives in `routers/common.py` now.
+- Errors came in three shapes. They're all `{"error": ...}` now, and validation adds `"errors"`.
+- passlib hasn't had a release since 2020 and its version check fails on bcrypt 4.1 and later. The code calls bcrypt directly. I checked that an old passlib hash still works.
+- `pydantic-settings` was installed and never used, so it's gone. passlib went too once nothing needed it. Test tools moved to `requirements-dev.txt`.
+- SQLAlchemy 2.0 doesn't install `greenlet` on Apple Silicon, and the async engine needs it. `requirements.txt` now asks for `sqlalchemy[asyncio]`. I found this in the package metadata and don't have a Mac to test it on.
 
 ### Second pass
 
-The three later scans found problems my first review missed.
+The later scans found things I'd missed.
 
-- **Password hashing blocked the server.** Login and registration ran bcrypt on the event loop. bcrypt is slow on purpose, so every other request waited while one password was hashed, and neither endpoint needs a token. Both now hash in a worker thread. The tests hold the hash function open and check that `/health` still answers.
-- **The status, source and stage lists were not upstream's.** The code said it used Fat Free CRM's defaults, but the lists were different. Lead status offered `assigned`, `in_process`, `recycled` and `dead`, where upstream has `contacted` and `rejected`, and the lead source and opportunity stage lists were different too. A lead that Fat Free CRM calls "contacted" could not be stored. The lists now match `config/settings.default.yml` at upstream commit `6ac8d4f`, and a test pins them. I found this one by accident, when a new test used an upstream value and the API refused it.
-- **The search term had no upper bound.** `q` is now capped at 100 characters. Each word in it becomes another `LIKE` pattern.
-- **Whole routes had no test.** Updating a lead, most list filters, logout, the stage list and records marked Shared were never exercised. `tests/test_coverage_gaps.py` adds 13 tests for them. All 13 passed the first time, so these paths worked but nothing guarded them.
-
-What the scans found that I have not fixed is listed at the end.
+- Login and registration ran bcrypt on the event loop. It's slow on purpose, so every other request waited, and neither route needs a token. Both now hash in a worker thread. The tests hold the hash open and check that `/health` still answers.
+- The lead status, lead source and opportunity stage lists weren't upstream's, even though a comment said they were. Lead status had `assigned`, `in_process`, `recycled` and `dead` where upstream has `contacted` and `rejected`. You couldn't store a lead that Fat Free CRM calls "contacted". The lists now match `config/settings.default.yml` and a test pins them. I found this by accident when a new test used an upstream value and the API refused it.
+- `q` had no length limit, and each word in it adds another `LIKE` pattern. It's now capped at 100 characters.
+- Updating a lead, most list filters, logout, the stage list and Shared records had no tests. `tests/test_coverage_gaps.py` adds 13. They all passed the first time, so the code worked but nothing was guarding it.
 
 ### After a fact-check of these docs
 
-A later check of the docs and comments against upstream's source found two places where the port claimed upstream's behaviour and did something else. Both are fixed, and the tests that had pinned the wrong behaviour now pin upstream's.
+Checking these docs against upstream's source turned up two places where the port said it matched and didn't. The tests had the wrong behaviour too. Both are fixed.
 
-- **The weighted amount ignored the discount.** Upstream computes (amount - discount) × probability ÷ 100. A deal of 1,000 with a 100 discount at 20% was reported as 200 and is now 180. The dashboard's weighted total uses the same formula.
-- **The dashboard listed too much.** Upstream shows open deals that are assigned to you, or that you created and nobody is assigned to. The port also listed deals you had handed to someone else, and deals with no stage.
+- The weighted amount ignored the discount. Upstream uses (amount - discount) × probability ÷ 100. A deal of 1,000 with a 100 discount at 20% came out as 200 and is now 180. The dashboard total uses the same formula.
+- The dashboard listed too much. Upstream shows open deals assigned to you, or created by you and assigned to nobody. The port also listed deals you'd handed to someone else and deals with no stage.
 
 ## Changes that break a client of the first version
 
-Some fixes change what the API accepts or returns.
-
-- Errors are `{"error": ...}` where most were `{"detail": ...}`.
-- In a PATCH, `null` now clears a field. It used to mean "leave it alone". Sending `null` for a required field is a 422.
+- Errors are `{"error": ...}`. Most used to be `{"detail": ...}`.
+- `null` in a PATCH now clears the field. It used to do nothing. On a required field it's a 422.
 - `GET /opportunities/settings/stages` needs a token.
-- The dashboard no longer returns `won_this_month` and `lost_this_month`, which were always empty. Its `pipeline` list stops at 50 rows, and it leaves out deals you created but assigned to someone else, and deals with no stage.
-- `weighted_amount` and the dashboard's `total_weighted_value` subtract the discount first.
-- Opportunity amounts inside a contact response are strings such as `"1000.00"`, like every other money field. They were JSON numbers.
-- Restoring a record that is not deleted returns 404. It used to return the record.
+- The dashboard dropped `won_this_month` and `lost_this_month`, which were always empty. `pipeline` stops at 50 rows. It leaves out deals you created and assigned to someone else, and deals with no stage.
+- `weighted_amount` and `total_weighted_value` subtract the discount.
+- Opportunity amounts inside a contact are strings like `"1000.00"`, the same as every other money field. They were numbers.
+- Restoring a record that isn't deleted is a 404. It used to return the record.
 - Linking a contact to an account moves it out of any other account.
-- Lead status, lead source and opportunity stage accept upstream's values only. The `stage` filter accepts `won`, `lost` or `pipeline`.
-- Validation is stricter: password length, money with at most 2 decimals, coordinates in range, known ids for assigned users and linked records.
-- CORS allows no origins until `CORS_ORIGINS` is set.
-- Tokens signed with the old default key are refused, and a `JWT_SECRET` under 32 characters stops the app from starting.
+- Lead status, lead source and opportunity stage only take upstream's values. The `stage` filter takes `won`, `lost` or `pipeline`.
+- Validation is stricter on password length, money with more than 2 decimals, coordinates, and ids for assigned users and linked records.
+- CORS allows no origins until you set `CORS_ORIGINS`.
+- Tokens signed with the old default key stop working. A `JWT_SECRET` under 32 characters stops the app from starting.
 
 ## Evidence
 
@@ -157,23 +151,23 @@ Check out a commit, install its requirements and run `pytest tests/ -q`.
 | `e271f3a` | CI, smoke test, requirements cleanup | 121 passed |
 | `809ce63` | second-pass fixes and 21 more tests | 142 passed |
 
-These are local runs: Python 3.12 on Windows 11, the original dependency versions (releases from 2023 and 2024), SQLite. No CI existed for the early commits, so the only way to check a row is to repeat it. CI first ran on `8b3850d`, on Linux with Python 3.11 and 3.12: 142 passed on each.
+I ran these on my machine with Python 3.12 on Windows 11, SQLite and the original dependency versions. There was no CI yet, so the only way to check a row is to run it again. CI first ran on `8b3850d`, on Linux with Python 3.11 and 3.12, and got 142 passed on both.
 
 ### Other checks
 
-I ran these by hand during the review, except where the line says CI.
+I ran these by hand unless it says CI.
 
-- **Clean install.** I built a new virtual environment from `requirements-dev.txt` alone and ran the suite in it at `e271f3a`: 121 passed. The same environment gives 142 passed once the second-pass commits are in.
-- **Coverage.** The suite runs 94% of the application's lines (1,794 statements, 112 not run), and 95% or more of every router. Most of the lines it misses are model scope methods that nothing calls. I measured this with coverage.py and its greenlet setting turned on. Without that setting it reports 82%, because it loses track of lines that run after SQLAlchemy switches greenlets. Those figures are from a local run. CI now measures coverage on every run with the settings in `.coveragerc`, prints the table in its log and fails below 90%.
-- **Live server.** I started the app with uvicorn and no configuration, then registered, created an account and a lead, converted the lead, and read the dashboard and a vCard over HTTP.
-- **Smoke script.** `scripts/smoke_test.py` makes 39 checks through the API after `alembic upgrade head`. It passes on SQLite, twice in a row against the same database.
-- **Migrations.** Upgrade, `alembic check` and downgrade run clean on SQLite locally.
-- **PostgreSQL, in CI.** On commit `8b3850d` the CI job applied the migration to PostgreSQL 16, `alembic check` reported no difference from the models, the smoke script passed all 39 checks over `postgresql+asyncpg`, and the downgrade ran. It passed on its first run. That was the first time this code met PostgreSQL.
-- **Static checks.** pyflakes reports nothing unexpected in the application code.
+- In a new virtual environment with only `requirements-dev.txt`, `e271f3a` gave 121 passed. With the second pass in, it gives 142.
+- Coverage is 94%, which is 1,794 statements with 112 not run. Every router is at 95% or more. Most of what's missed is model scope methods that nothing calls. coverage.py says 82% unless you turn on its greenlet setting, because it loses track when SQLAlchemy switches greenlets. CI now measures this on every run and fails below 90%.
+- I started a real server with no settings, signed up, made an account and a lead, converted the lead and read the dashboard and a vCard over HTTP.
+- `scripts/smoke_test.py` makes 39 checks after `alembic upgrade head`. It passes on SQLite, and passes again on the same database.
+- The migration goes up, matches the models and comes back down on SQLite.
+- In CI on `8b3850d`, the migration and all 39 smoke checks passed on PostgreSQL 16. That was the first time this code had touched PostgreSQL.
+- pyflakes found nothing unexpected.
 
 ### Dependencies
 
-The first version pinned its dependencies to releases from 2023 and 2024. `pip-audit` on what those pins installed reported 27 distinct advisories in 4 packages (run on 22 December 2026):
+The first version used releases from 2023 and 2024. On 22 December 2026 `pip-audit` found 27 advisories in 4 of the packages it installed.
 
 | Package | Installed | Advisories | Fixed in |
 |---|---|---|---|
@@ -182,9 +176,9 @@ The first version pinned its dependencies to releases from 2023 and 2024. `pip-a
 | orjson (via FastAPI 0.111.0) | 3.13.0 | 4 | no fixed release listed |
 | pytest | 8.2.0 | 1 | 9.0.3 |
 
-Starlette and orjson were not pinned in `requirements.txt`. FastAPI installed them, and they carried 11 of the 27 advisories. I did not work out which of the 27 the application could actually reach. The audit output is not in the repository, and advisory databases change, so a rerun against the old pins may give a different count.
+FastAPI brought in Starlette and orjson, which weren't pinned, and those two had 11 of the 27. I didn't work out which ones the app could actually hit. The audit output isn't in the repo, and a rerun may give a different number because the databases change.
 
-I kept the upgrade out of the bug-fix branch. Moving FastAPI across 57 minor releases and Starlette across a major version deserved its own review, so it went in as pull request #2, after the fixes were merged.
+I kept the upgrade out of the bug fixes. FastAPI moved 57 minor releases and Starlette crossed a major version, so it got its own pull request, #2.
 
 | Package | Before | After |
 |---|---|---|
@@ -203,64 +197,62 @@ I kept the upgrade out of the bug-fix branch. Moving FastAPI across 57 minor rel
 | pytest-asyncio | 0.23.6 | 1.5.0 |
 | httpx | 0.27.0 | 0.29.0 |
 
-The application code did not change for the upgrade. The only edits besides the version numbers are one line of pytest configuration and a filter on one test that signs a token with a deliberately short key, which newer PyJWT warns about.
+The app code didn't change. Besides the versions I added one line of pytest config, and a filter on one test that signs a token with a short key on purpose.
 
-What I checked, in a new virtual environment built from `requirements-dev.txt` alone:
+I checked it in a new virtual environment with only `requirements-dev.txt`.
 
-- The suite: 142 passed, with no warnings. `pytest.ini` now turns deprecation warnings into errors, so every CI run checks that too.
-- Migrations up, `alembic check`, the 39 smoke checks and the downgrade, on SQLite.
-- A live uvicorn server: health, API docs, register, create and list over HTTP.
-- `pip-audit` on every installed package (35 on Windows): no known vulnerabilities (run on 23 December 2026). FastAPI no longer installs orjson.
+- 142 passed with no warnings. Deprecation warnings now count as errors in CI.
+- The migration and the 39 smoke checks passed on SQLite.
+- A live server handled health, docs, sign-up, create and list.
+- On 23 December 2026 `pip-audit` found nothing in the 35 packages installed on Windows. orjson is gone because FastAPI doesn't need it now.
 
-CI repeats the suite on Python 3.11 and 3.12 and the PostgreSQL job against the new versions on every pull request, so the asyncpg and SQLAlchemy upgrades are exercised on PostgreSQL there and not on my machine.
-
-An audit is a snapshot, and new advisories will be published against these versions too. The `Dependency audit` workflow (`.github/workflows/audit.yml`) reruns `pip-audit` every Monday and whenever a requirements file changes. It is separate from the test workflow, so a new advisory shows up there and not as a failed test run.
+An audit only covers the day you run it, so `.github/workflows/audit.yml` runs it again every Monday and whenever a requirements file changes. It's separate from the tests, so a new advisory doesn't look like a broken build.
 
 ### Which numbers CI reproduces
 
-On every pull request and every push to `main`:
+These run on every pull request and every push to `main`.
 
-- 142 tests passing, on Python 3.11 and 3.12, with deprecation warnings as errors.
-- Line coverage of the application code, with a 90% floor.
-- The "after" statement counts per request.
-- The migration, `alembic check`, the 39 smoke checks and the downgrade on PostgreSQL 16.
-- The dependency audit, also weekly.
+- 142 tests on Python 3.11 and 3.12, with deprecation warnings as errors
+- Coverage, with a 90% floor
+- The new statement counts
+- The migration and the 39 smoke checks on PostgreSQL 16
 
-Not reproduced by CI, and not backed by a file in the repository:
+The dependency audit runs weekly and when the requirements change.
 
-- The test counts for commits before `8b3850d`. You can repeat them by checking out the commit.
-- The "before" statement counts.
-- The 27 advisories at the old pins.
-- The scanner findings, including the count of 48 and the 400-row response test.
-- The clean install, the live uvicorn check, pyflakes and everything else run on my Windows machine.
+CI doesn't cover these, and there's no file for them in the repo.
+
+- Test counts for commits before `8b3850d`, though you can check them out and run them
+- The old statement counts
+- The 27 advisories
+- What the scanners found, including the count of 48 and the test with 400 rows
+- The clean install, the live server, pyflakes and anything else I ran on Windows
 
 ## What is not done or not verified
 
-- **PostgreSQL beyond the smoke test.** The machine I worked on has neither PostgreSQL nor Docker, so PostgreSQL runs only in CI, and only the migration and the 39 smoke checks run there. Two things the scans flagged are still open. Foreign-key columns are `INTEGER` while the keys they point at are `BIGINT`, which mirrors upstream's schema and works in the smoke test, but an id above 2,147,483,647 is untested. And values that overflow a column may fail differently than on SQLite.
-- **The pytest suite itself only runs on SQLite.** Its fixtures insert users with fixed ids, which would collide with PostgreSQL sequences. The smoke script is the PostgreSQL check.
-- **Platforms.** Run on Windows locally and on Linux in CI. Not run on macOS.
-- **Parity with Rails.** I matched behaviour by reading the Rails source. I did not run Fat Free CRM next to this port and compare responses, so there is no differential test.
-- **Response headers under a real server.** The vCard filename is sanitized and tested through the ASGI test client. I did not test how uvicorn treats a CR or LF in that header.
-- **Speed.** This document makes no speed claim, and nothing was timed against the Rails app.
-- **Shared access** behaves like Private, because the permissions table is not ported.
-- **Sessions.** Tokens last 24 hours. Logout does not revoke them, there are no refresh tokens, and login has no rate limit.
-- **Not ported:** campaigns, tasks, emails, comments, the activity timeline, the admin area, tags, custom fields, the assignment notification email, rejecting a lead, subscribing to a record, validation of account categories, six newer social columns on contacts and leads, and the `role` column on the contact-opportunity link.
-- **Behaviour that differs from upstream.** Delete is a soft delete here and restore exists; upstream deletes the row and has no restore. An administrator sees every record upstream and gets no special treatment here. Upstream sets probability to 100 or 0 and adjusts campaign revenue when an opportunity is won or lost; this port does neither. An opportunity with no amount or no probability has a weighted amount of `null` here and 0 upstream. Upstream ships with sign-up turned off; here anyone can register.
+- PostgreSQL only runs in CI, and only for the migration and the smoke checks. I don't have it or Docker on my machine. Foreign keys are `INTEGER` and point at `BIGINT` ids, which is how upstream does it. It works in the smoke test, but ids above 2,147,483,647 are untested. Values too long for a column may also fail differently than on SQLite.
+- The pytest suite only runs on SQLite. Its fixtures use fixed user ids that would clash with PostgreSQL sequences.
+- I've run it on Windows and Linux. I haven't tried macOS.
+- I matched Rails by reading the code. I never ran the two apps side by side.
+- vCard filenames are cleaned up and tested, but I didn't check how uvicorn treats a line break in that header.
+- I haven't timed anything against the Rails app.
+- Shared works like Private because the permissions table isn't ported.
+- Tokens last 24 hours. Logout doesn't revoke them, there are no refresh tokens and login has no rate limit.
+- [The reference](REFERENCE.md#what-is-not-ported) lists what isn't ported and what behaves differently. The `role` column on the contact-opportunity link isn't ported either.
 
 ### Found by the scans and left as they are
 
-None of these is fixed. Several need a schema change or a design decision, and I did not want to make those inside a bug-fix branch.
+I haven't fixed any of these. Several need a schema change or a design decision, which didn't belong with bug fixes.
 
-- **Embedded lists are unbounded.** An account response carries all of its contacts and opportunities. In a test with 400 of each, `GET /accounts?per_page=1` returned all 800 in one 57 KB response. `per_page` limits accounts, not what each account embeds. Update and delete load the same lists before they do their work.
-- **No index serves the name sorts or most filters.** Accounts sort by name, contacts and leads by last and first name, and opportunities by id. Lists filter on `deleted_at`, `access`, `status` and `stage`. No index leads with a name column or with any of those filter columns. Text search is `LIKE '%term%'`, which no ordinary index can serve. Adding indexes means a second migration.
-- **Every list request counts the whole filtered set** to report `total`, and `page` has no upper limit.
-- **Counters are recounted on every link change,** so the cost grows with the number of links on that account.
-- **The migration sets no database defaults** for required columns such as `access` and `rating`. The application supplies them. An insert made outside the application would fail on PostgreSQL. Upstream's schema has those defaults.
-- **`users` is a small stand-in for Devise's table,** not a port of it: 10 columns, no username, no sign-in tracking, no password reset. Its key is a 32-bit integer where the other tables use 64-bit.
-- **Join tables are stricter than upstream.** Each pair is unique here. Upstream's index on each pair is not unique, so duplicate pairs in imported data would not load.
-- **Unique indexes on contacts, leads and opportunities are missing.** Upstream has one per table on owner, name and `deleted_at`. Only the accounts one is ported.
-- **Lists that an administrator can edit upstream are fixed in code,** as are the pool size and the token lifetime.
-- **Configuration is read when a module is imported.** The database URL, the signing key and the CORS origins cannot be changed afterwards, which is why the migration test runs Alembic in a child process.
-- **Lead conversion is one 125-line route handler.** It can only be tested through HTTP.
-- **`subscribed_users` is written on every insert and read by nothing.** `get_admin_user` and all but one of the model scope methods have no caller.
-- **The migration test does not compare database defaults,** the one part of the migration I edited by hand.
+- An account comes back with all of its contacts and opportunities. With 400 of each, `GET /accounts?per_page=1` returned all 800 in one 57 KB response. Update and delete load the same lists first.
+- Accounts sort by name, contacts and leads by last and first name, and opportunities by id. No index starts with a name, or with `deleted_at`, `access`, `status` or `stage`, which the lists filter on. Text search is `LIKE '%term%'`, which a normal index can't help. Adding indexes means a second migration.
+- Every list counts all matching rows to fill in `total`, and `page` has no upper limit.
+- Counters are recounted on every link change, so accounts with more links cost more.
+- Required columns like `access` and `rating` have no default in the database. The app fills them in, but an insert from anywhere else would fail on PostgreSQL. Upstream has defaults.
+- The `users` table is a small stand-in for Devise's. It has 10 columns with no username, sign-in tracking or password reset. Its key is 32-bit and the other tables use 64-bit.
+- Each pair in a join table is unique here and not upstream, so imported data with duplicates wouldn't load.
+- Upstream has a unique index on owner, name and `deleted_at` for contacts, leads and opportunities. Only the accounts one is ported.
+- Lists an admin can edit upstream are fixed in code. So are the pool size and token lifetime.
+- The database URL, signing key and CORS origins are read at import and can't change after that. That's why the migration test runs Alembic in a separate process.
+- Converting a lead is one 125-line route handler that you can only test over HTTP.
+- `subscribed_users` is written on every insert and nothing reads it. Nothing calls `get_admin_user`, or any model scope method except one.
+- The migration test doesn't compare database defaults, which is the one part of the migration I edited by hand.

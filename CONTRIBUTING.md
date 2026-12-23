@@ -1,6 +1,6 @@
 # Contributing
 
-Bug reports and pull requests are welcome. If something behaves differently from Fat Free CRM and [the reference](docs/REFERENCE.md#what-is-not-ported) doesn't mention it, please open an issue.
+Bug reports and pull requests are welcome. If you find a difference from Fat Free CRM that [the reference](docs/REFERENCE.md#what-is-not-ported) doesn't mention, please open an issue.
 
 ## Setup
 
@@ -13,20 +13,19 @@ pip install -r requirements-dev.txt
 ## Tests
 
 ```bash
-pip install -r requirements-dev.txt
 pytest tests/ -q
 ```
 
-The suite needs no database server. Each test gets its own in-memory SQLite database with foreign keys enforced.
+You don't need a database server. Each test gets its own in-memory SQLite database with foreign keys on.
 
-CI runs the same suite under coverage and fails if the application code drops below 90%:
+CI runs the same tests under coverage and fails below 90%.
 
 ```bash
 coverage run -m pytest tests/ -q
 coverage report
 ```
 
-The settings are in `.coveragerc`. A deprecation warning from any dependency fails the suite (`pytest.ini`).
+Deprecation warnings also fail the suite. That's set in `pytest.ini`.
 
 | File | What it covers |
 |---|---|
@@ -38,7 +37,7 @@ The settings are in `.coveragerc`. A deprecation warning from any dependency fai
 | `test_query_counts.py` | SQL statements per request, and that the count does not grow with the data |
 | `test_migrations.py` | The migrations build the schema the models describe, and roll back cleanly |
 
-`scripts/smoke_test.py` is a separate end-to-end check. It runs the main flow (register, create, convert a lead, dashboard, delete and restore) against whatever `DATABASE_URL` points at, after `alembic upgrade head`. Use it to check a real database. It needs `httpx`, which is in `requirements-dev.txt`.
+To check a real database, set `DATABASE_URL`, run `alembic upgrade head` and then `python scripts/smoke_test.py`. It walks through the main flow from sign-up to deleting and restoring records.
 
 ## Layout
 
@@ -50,7 +49,7 @@ models/                 users, accounts, contacts, leads, opportunities, address
 schemas/                request and response models
 routers/                one router per module, shared rules in common.py
 migrations/             Alembic environment and revisions
-scripts/smoke_test.py   end-to-end check against a real database
+scripts/                smoke test, and the script that draws the README charts
 tests/                  142 tests
 docs/                   case study, reference and images
 ```

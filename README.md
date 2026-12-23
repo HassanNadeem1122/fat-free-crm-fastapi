@@ -1,42 +1,22 @@
-<h1 align="center">Fat Free CRM on FastAPI</h1>
+# Fat Free CRM on FastAPI
 
-<p align="center">
-  An open-source CRM API in Python, ported from Ruby on Rails to FastAPI, async SQLAlchemy 2 and Pydantic 2.
-</p>
+[![CI](https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/ci.yml/badge.svg)](https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/ci.yml)
+[![Dependency audit](https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/audit.yml/badge.svg)](https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/audit.yml)
 
-<p align="center">
-  <a href="https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/ci.yml"><img src="https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/audit.yml"><img src="https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/audit.yml/badge.svg" alt="Dependency audit"></a>
-  <img src="https://img.shields.io/badge/python-3.11%20%7C%203.12-3776AB?logo=python&logoColor=white" alt="Python 3.11 and 3.12">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT licence"></a>
-</p>
+This is a CRM backend in Python. I took four modules of [Fat Free CRM](https://github.com/fatfreecrm/fat_free_crm), a Rails app with over 3,600 stars, and rewrote them with FastAPI, async SQLAlchemy 2 and Pydantic 2.
 
-<p align="center">
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#rails-to-fastapi-how-the-patterns-map">Rails to FastAPI</a> ·
-  <a href="docs/REFERENCE.md">API reference</a> ·
-  <a href="docs/CASE_STUDY.md">Case study</a>
-</p>
+My first version claimed a full test suite. When I installed it fresh, 43 of its 44 tests failed. I went back and fixed it, and this is how that went.
 
-<p align="center">
-  <img src="docs/images/banner.png" alt="The weighted_amount method from Fat Free CRM in Ruby, next to the same method in this repository in Python" width="100%">
-</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/tests-dark.svg">
+  <img src="docs/images/tests-light.svg" alt="Tests at each commit. The first version had 1 passing and 43 failing. The latest has 142 passing and none failing." width="100%">
+</picture>
 
-## Why this exists
+Each square is a test. The [case study](docs/CASE_STUDY.md) explains what broke and how I fixed it, and you can check out any of those commits and count for yourself.
 
-What does a real Rails app look like once it moves to FastAPI? This repository is one answer. It takes four modules of [Fat Free CRM](https://github.com/fatfreecrm/fat_free_crm), a Rails CRM with over 3,600 GitHub stars, and rebuilds them as an async Python API. Comments name the Rails code that most pieces stand in for, so you can read the two side by side.
+## Run it
 
-The first version looked finished and wasn't. Its README promised a full test suite, but on a clean install 43 of the 44 tests failed. Behind them were access-control holes, crashes and wrong results. I went back, wrote a failing test for each defect in the first round, and fixed them in commits you can check out one by one. The [case study](docs/CASE_STUDY.md) tells that story with the evidence.
-
-It is useful if you are:
-
-- moving a Rails app to Python and want a worked example bigger than a to-do list;
-- looking for async SQLAlchemy 2 code with explicit loading, per-record access rules and tested migrations;
-- starting a CRM backend and want something to build on. Read [the limits](#status-and-limits) first.
-
-## Quick start
-
-You need Python 3.11 or 3.12. There is no database to install: it starts on a local SQLite file.
+You need Python 3.11 or 3.12. It uses a local SQLite file unless you point it at PostgreSQL.
 
 ```bash
 git clone https://github.com/HassanNadeem1122/fat-free-crm-fastapi
@@ -49,13 +29,7 @@ pip install -r requirements.txt
 uvicorn main:app --reload
 ```
 
-Open <http://localhost:8000/api/docs> and try it in the browser:
-
-<p align="center">
-  <img src="docs/images/api-docs.png" alt="Interactive API documentation listing the auth and accounts endpoints" width="85%">
-</p>
-
-Or from a second terminal, turn a lead into a contact, an account and a deal in one request:
+The API docs are at <http://localhost:8000/api/docs>. If you'd rather use a terminal, this signs you up, adds a lead and converts it into a contact with an account and a deal.
 
 ```bash
 API=http://localhost:8000/api/v1
@@ -72,7 +46,7 @@ curl -s $API/leads/1/convert -H "Authorization: Bearer $TOKEN" -H 'Content-Type:
        "opportunity": {"name": "Annual plan", "amount": "12000", "probability": 40}}'
 ```
 
-The reply, with the empty fields left out:
+You get this back, plus the empty fields I cut here.
 
 ```json
 {
@@ -87,37 +61,27 @@ The reply, with the empty fields left out:
 }
 ```
 
-For PostgreSQL and the other settings, see [Configuration](docs/REFERENCE.md#configuration).
+[docs/REFERENCE.md](docs/REFERENCE.md) covers PostgreSQL, the settings and every endpoint.
 
-## What is in it
+## What it does
 
-Accounts, contacts, leads and opportunities each have create, read, update, delete, restore and text search. On top of that:
+Accounts, contacts, leads and opportunities can be created, edited, searched, deleted and restored. Leads convert to contacts. Opportunities have a pipeline dashboard. Contacts and leads export as vCards. Login uses JWT and bcrypt.
 
-| Module | Also does |
-|---|---|
-| Accounts | Links contacts, and counts its contacts and opportunities |
-| Contacts | Business address and vCard export |
-| Leads | vCard export, and conversion to a contact, account and opportunity |
-| Opportunities | Stage filters, and a pipeline dashboard with weighted totals |
-| Auth | Register, login and logout with JWT bearer tokens and bcrypt password hashes |
+You can only see a record if it's public, you created it or it's assigned to you. Anything else is a 404, so nobody can tell it exists.
 
-You can see a record if it is Public, if you created it, or if it is assigned to you. Anything else answers 404, so the API never confirms that a hidden record exists.
-
-Built with FastAPI, SQLAlchemy 2 (async), Pydantic 2, Alembic, PostgreSQL or SQLite, PyJWT, bcrypt and pytest.
-
-## Rails to FastAPI: how the patterns map
+## If you're coming from Rails
 
 | Rails | Here |
 |---|---|
-| ActiveRecord models | SQLAlchemy 2 models with async sessions |
-| Devise sessions | JWT bearer tokens and bcrypt |
-| Strong parameters and model validations | Pydantic 2 schemas |
-| CanCan abilities | One SQL condition, shared by every router |
-| Counter caches | Counts taken from the join tables after each change |
-| `db/schema.rb` and migrations | Alembic |
-| RSpec and FactoryBot | pytest, httpx and payload helpers |
+| ActiveRecord | SQLAlchemy 2 with async sessions |
+| Devise | JWT and bcrypt |
+| Strong params and validations | Pydantic schemas |
+| CanCan | One SQL condition |
+| Counter caches | Recounted after each change |
+| Migrations | Alembic |
+| RSpec and FactoryBot | pytest and httpx |
 
-The access rule is the clearest example. In Rails it is three `can :manage` lines in `ability.rb`. Here it is one function that all four routers use:
+Most files have comments naming the Rails code they replace. The access rule is a good place to start. It's three lines in Fat Free CRM's `ability.rb`, and here it's one function that every router shares.
 
 ```python
 def visible_to(model, user_id: int):
@@ -129,48 +93,35 @@ def visible_to(model, user_id: int):
     )
 ```
 
-Relationships are declared `lazy="raise"`. Code that touches a relationship it did not load gets an error, not a hidden extra query.
+Nothing lazy loads. If a query forgets to load a relationship you get an error right away. That also cut the SQL for every list.
 
-## How it is tested
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/queries-dark.svg">
+  <img src="docs/images/queries-light.svg" alt="SQL statements to list one page. Contacts went from 18 to 6, accounts from 17 to 5, opportunities from 17 to 5 and leads from 8 to 5." width="100%">
+</picture>
 
-| | First version | Now |
-|---|---|---|
-| Test suite | 43 failed, 1 passed | 142 passed |
-| Line coverage | not measurable | 94%, and CI fails below 90% |
-| SQL statements per list request | 8 to 18 | 5 or 6 |
-| Migrations | none | Alembic, checked against the models by a test |
-| PostgreSQL | never run | migrations and a 39-step smoke test in CI |
-| Known advisories in dependencies | 27 | none on 23 December 2026, rechecked weekly |
+I counted statements. I haven't measured speed.
 
-CI does not reproduce the "First version" column. The case study says [how each number was measured](docs/CASE_STUDY.md#which-numbers-ci-reproduces).
+## Before you use it
 
-## Status and limits
+- It covers four modules. Campaigns, tasks, emails, comments, tags, custom fields, the admin area and shared permissions aren't ported. [Here's the full list](docs/REFERENCE.md#what-is-not-ported).
+- The tests run on SQLite. PostgreSQL gets the migrations and a smoke test in CI.
+- Anyone can sign up, and login has no rate limit.
+- Logging out doesn't revoke the token. Tokens last 24 hours.
+- I matched Fat Free CRM by reading its source. I haven't run the two side by side.
 
-This is a worked port of four modules, not a full replacement for Fat Free CRM.
+## Contributing
 
-- **Not ported:** campaigns, tasks, emails, comments, tags, custom fields, the admin area and Shared-record permissions. The [full list](docs/REFERENCE.md#what-is-not-ported) includes behaviour that differs from upstream.
-- **PostgreSQL gets a smoke test only.** The full test suite runs on SQLite.
-- **Sign-up is open to anyone, and login has no rate limit.** Logging out does not revoke a token. Tokens last 24 hours.
-- **It has not been run side by side with the Rails app.** I matched behaviour by reading the upstream source.
-
-## Documentation
-
-- [Case study](docs/CASE_STUDY.md): what was wrong, what changed, the evidence and what is still open
-- [Reference](docs/REFERENCE.md): configuration, endpoints, access rules and differences from upstream
-- [Contributing](CONTRIBUTING.md): setup, tests and code layout
+Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup.
 
 ## Credits
 
-[Fat Free CRM](https://github.com/fatfreecrm/fat_free_crm) is the work of its authors and contributors. This is a separate project and not a fork. It borrows their data model, default lists and much of the behaviour. None of their code runs here, though comments and the banner quote short snippets of it. Their MIT notice is in [NOTICE](NOTICE).
+[Fat Free CRM](https://github.com/fatfreecrm/fat_free_crm) belongs to its authors and contributors. This is a separate project that borrows their data model, default lists and much of the behaviour. None of their code runs here, but comments quote short pieces of it, so their MIT notice is in [NOTICE](NOTICE).
 
-I did the review and the fixes working with Claude Code.
+I did the review and the fixes with Claude Code.
 
-## Licence
-
-[MIT](LICENSE)
+[MIT licence](LICENSE)
 
 ## Contact
 
-I'm Hassan Nadeem. I move legacy Rails, PHP and .NET applications to modern stacks, and I write up what I checked and what I didn't.
-
-[hassannadeem0103@gmail.com](mailto:hassannadeem0103@gmail.com) · [GitHub](https://github.com/HassanNadeem1122)
+I'm Hassan Nadeem and I move old Rails, PHP and .NET apps to newer stacks. Email me at [hassannadeem0103@gmail.com](mailto:hassannadeem0103@gmail.com).
