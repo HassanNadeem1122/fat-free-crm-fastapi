@@ -12,7 +12,7 @@
 #
 # Key business logic:
 #   OpportunitiesController#load_settings  → stage/source lists
-#   scope :weighted_sort                   → weighted_amount computed property
+#   Opportunity#weighted_amount            → weighted_amount computed field
 #   scope :visible_on_dashboard            → dashboard filter endpoint
 #   OpportunityObserver (won/lost effects) → not ported
 # ---------------------------------------------------------------------------
@@ -187,8 +187,8 @@ class OpportunityResponse(BaseModel):
     Rails: respond_with(@opportunity) / opportunity.as_json.
 
     Includes computed fields:
-      - weighted_amount: amount * probability / 100
       - net_amount: amount - discount
+      - weighted_amount: net_amount * probability / 100
     """
 
     model_config = ConfigDict(from_attributes=True)
@@ -221,14 +221,12 @@ class OpportunityResponse(BaseModel):
     @model_validator(mode="after")
     def compute_derived_fields(self) -> "OpportunityResponse":
         """
-        Rails: weighted_sort scope uses amount*probability computed at DB level.
-        We compute here for API consumers.
+        Rails: Opportunity#weighted_amount, (amount - discount) * probability / 100.
         """
-        if self.amount is not None and self.probability is not None:
-            self.weighted_amount = self.amount * Decimal(self.probability) / Decimal(100)
         if self.amount is not None:
-            discount = self.discount or Decimal(0)
-            self.net_amount = self.amount - discount
+            self.net_amount = self.amount - (self.discount or Decimal(0))
+            if self.probability is not None:
+                self.weighted_amount = self.net_amount * Decimal(self.probability) / Decimal(100)
         return self
 
 

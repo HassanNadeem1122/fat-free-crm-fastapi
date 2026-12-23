@@ -76,8 +76,8 @@ class TestOpportunityCreate:
         
         # amount - discount
         assert Decimal(data["net_amount"]) == Decimal("900")
-        # amount * probability / 100
-        assert Decimal(data["weighted_amount"]) == Decimal("200")
+        # Rails: (amount - discount) * probability / 100
+        assert Decimal(data["weighted_amount"]) == Decimal("180")
 
     async def test_create_opportunity_with_related_links(
         self, client: AsyncClient, auth_headers: dict

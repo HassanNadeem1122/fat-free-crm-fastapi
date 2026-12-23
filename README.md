@@ -238,8 +238,7 @@ Some behaviour differs from upstream:
 
 - An administrator sees every record upstream. Here an administrator follows the same rule as everyone else.
 - Upstream sets probability to 100 or 0 and adjusts campaign revenue when an opportunity is won or lost. This port does neither.
-- The weighted amount here is amount × probability ÷ 100. Upstream subtracts the discount from the amount first.
-- The dashboard also lists opportunities you created and assigned to someone else. Upstream's does not.
+- An opportunity with no amount or no probability has a weighted amount of `null` here. Upstream gives 0.
 - Upstream ships with sign-up turned off. Here anyone can register.
 
 Logout only tells the client to drop its token. Tokens last 24 hours and there are no refresh tokens or server-side revocation. There is no rate limit on login.

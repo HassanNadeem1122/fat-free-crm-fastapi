@@ -15,7 +15,7 @@
 #   scope :state (stage IN or NULL)          → classmethod
 #   scope :won / :lost / :not_lost / :pipeline → classmethods
 #   scope :unassigned                       → assigned_to IS NULL
-#   scope :weighted_sort (amount*probability) → weighted_amount property
+#   Opportunity#weighted_amount             → weighted_amount property
 #   scope :text_search (name LIKE or id =)  → classmethod
 #   scope :visible_on_dashboard             → classmethod with user scoping
 #   subscribed_users (serialized Array)     → after_insert hook stores the creator (this port's own)
@@ -48,6 +48,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    and_,
     event,
     func,
     or_,
@@ -94,8 +95,7 @@ class Opportunity(Base):
     Business rules:
       - stage='won' / stage='lost' are terminal states with special filtering.
       - pipeline = everything NOT won or lost (and not NULL for stage).
-      - weighted_amount = amount * probability / 100 (upstream subtracts the
-        discount first; this port does not)
+      - weighted_amount = (amount - discount) * probability / 100
       - probability: integer 0–100 representing close likelihood
       - closes_on: expected close date (not when it actually closed)
       - discount: optional discount amount (not percentage)
@@ -229,12 +229,12 @@ class Opportunity(Base):
     def weighted_amount(self) -> Optional[Decimal]:
         """
         Rails: Opportunity#weighted_amount is (amount - discount) * probability / 100.
-        This port leaves the discount out: amount * probability / 100.
-        Used for pipeline value reporting.
+        A missing discount counts as 0, as upstream. A missing amount or
+        probability gives None here; upstream treats both as 0.
         """
         if self.amount is None or self.probability is None:
             return None
-        return self.amount * Decimal(self.probability) / Decimal(100)
+        return self.net_amount * Decimal(self.probability) / Decimal(100)
 
     @property
     def net_amount(self) -> Optional[Decimal]:
@@ -398,11 +398,16 @@ class Opportunity(Base):
         """
         Rails: scope :visible_on_dashboard is (created by the user AND
         unassigned) OR assigned to the user, and not won or lost.
-        This port is wider: created by OR assigned to the user, in the pipeline.
+        As in upstream's SQL, a NULL stage is left out: NULL != 'won' is not
+        true. That differs from pipeline_clause(), which includes NULL.
         """
         return cls.scope_active().where(
-            or_(cls.user_id == user_id, cls.assigned_to == user_id),
-            cls.pipeline_clause(),
+            or_(
+                and_(cls.user_id == user_id, cls.assigned_to.is_(None)),
+                cls.assigned_to == user_id,
+            ),
+            cls.stage != OpportunityStage.WON,
+            cls.stage != OpportunityStage.LOST,
         )
 
     @classmethod
