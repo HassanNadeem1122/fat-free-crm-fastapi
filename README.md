@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/ci.yml/badge.svg)](https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/ci.yml)
 [![Dependency audit](https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/audit.yml/badge.svg)](https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/audit.yml)
+[![MIT licence](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 This is a CRM backend in Python. I took four modules of [Fat Free CRM](https://github.com/fatfreecrm/fat_free_crm), a Rails app with over 3,600 stars, and rewrote them with FastAPI, async SQLAlchemy 2 and Pydantic 2.
 
