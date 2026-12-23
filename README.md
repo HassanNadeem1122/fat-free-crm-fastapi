@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/ci.yml/badge.svg)](https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/ci.yml)
 [![Dependency audit](https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/audit.yml/badge.svg)](https://github.com/HassanNadeem1122/fat-free-crm-fastapi/actions/workflows/audit.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![MIT licence](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 This is a CRM backend in Python. I took four modules of [Fat Free CRM](https://github.com/fatfreecrm/fat_free_crm), a Rails app with over 3,600 stars, and rewrote them with FastAPI, async SQLAlchemy 2 and Pydantic 2.
@@ -36,7 +37,7 @@ pip install -r requirements.txt
 uvicorn main:app --reload
 ```
 
-The API docs are at <http://localhost:8000/api/docs>. If you'd rather use a terminal, this signs you up, adds a lead and converts it into a contact with an account and a deal.
+There is a [live demo](https://fat-free-crm-fastapi.vercel.app/api/docs). It uses a temporary database, so your data will disappear and logins can stop working. Don't put real details in it. When you run it yourself, the API docs are at <http://localhost:8000/api/docs>. If you'd rather use a terminal, this signs you up, adds a lead and converts it into a contact with an account and a deal.
 
 ```bash
 API=http://localhost:8000/api/v1
