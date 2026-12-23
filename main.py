@@ -97,7 +97,7 @@ async def lifespan(app: FastAPI):
 # Rails: class Application < Rails::Application
 # ---------------------------------------------------------------------------
 app = FastAPI(
-    title="Fat Free CRM — FastAPI",
+    title="Fat Free CRM on FastAPI",
     description=(
         "API for four Fat Free CRM modules (accounts, contacts, leads and "
         "opportunities), rewritten from Ruby on Rails in FastAPI. "
