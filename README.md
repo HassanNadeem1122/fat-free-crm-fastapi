@@ -129,7 +129,3 @@ Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the
 I did the review and the fixes with Claude Code.
 
 [MIT licence](LICENSE)
-
-## Contact
-
-I'm Hassan Nadeem and I move old Rails, PHP and .NET apps to newer stacks. Email me at [hassannadeem0103@gmail.com](mailto:hassannadeem0103@gmail.com).
