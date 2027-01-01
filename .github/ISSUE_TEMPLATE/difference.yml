@@ -1,0 +1,17 @@
+name: It's different from Fat Free CRM
+description: The Rails app does something else, and the reference doesn't mention it.
+labels: [bug]
+body:
+  - type: textarea
+    id: rails
+    attributes:
+      label: What Fat Free CRM does
+      description: The file or the page, if you know it.
+    validations:
+      required: true
+  - type: textarea
+    id: here
+    attributes:
+      label: What this version does
+    validations:
+      required: true
