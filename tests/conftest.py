@@ -20,6 +20,7 @@ from sqlalchemy.pool import StaticPool
 from auth import create_access_token
 from database import Base, enable_sqlite_foreign_keys, get_db
 from main import app
+from throttle import login_throttle
 
 # ---------------------------------------------------------------------------
 # Use an in-memory SQLite database for tests
@@ -34,6 +35,12 @@ TEST_PASSWORD = "password"
 TEST_PASSWORD_HASH = bcrypt.hashpw(
     TEST_PASSWORD.encode(), bcrypt.gensalt(rounds=4)
 ).decode()
+
+
+@pytest.fixture(autouse=True)
+def no_old_logins():
+    """Every test comes from the same address, so start each one without attempts."""
+    login_throttle.clear()
 
 
 @pytest_asyncio.fixture

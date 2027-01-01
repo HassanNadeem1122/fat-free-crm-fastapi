@@ -44,13 +44,14 @@ To check a real database, set `DATABASE_URL`, run `alembic upgrade head` and the
 ```
 main.py                 app, CORS, request ids, error handlers
 auth.py                 password hashing and JWT helpers
+throttle.py             limit on failed logins
 database.py             engine, session, shared column helpers
 models/                 users, accounts, contacts, leads, opportunities, addresses
 schemas/                request and response models
 routers/                one router per module, shared rules in common.py
 migrations/             Alembic environment and revisions
 scripts/                smoke test
-tests/                  142 tests
+tests/                  156 tests
 docs/                   case study, reference and images
 ```
 

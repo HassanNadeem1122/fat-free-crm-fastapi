@@ -6,6 +6,7 @@ Version numbers follow [semantic versioning](https://semver.org).
 
 - **Added:** A [live demo](https://fat-free-crm-fastapi.vercel.app/api/docs), and a button that opens your own copy in GitHub Codespaces.
 - **Added:** A security policy and a code of conduct.
+- **Added:** A limit on failed logins. After ten in five minutes from one address on one email the answer is a 429.
 - **Changed:** Shorter docs in plainer words.
 
 ## 1.0.0 (23 December 2026)

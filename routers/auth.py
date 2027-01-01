@@ -11,7 +11,7 @@
 
 import asyncio
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import select
@@ -27,6 +27,7 @@ from auth import (
 )
 from database import get_db
 from models.user import User
+from throttle import login_throttle
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -75,16 +76,28 @@ class TokenResponse(BaseModel):
 # Rails: Devise::SessionsController#create
 # ---------------------------------------------------------------------------
 @router.post("/login", response_model=TokenResponse)
-async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
+async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
     """
     Rails: POST /users/sign_in
     Authenticates with email + password, returns JWT.
     Password is sent in JSON body — never in URL query params.
+    Too many failed logins get a 429, see throttle.py.
     """
+    address = request.client.host if request.client else "unknown"
+    email = body.email.lower()
+    # Before the lookup, so the answer is the same whether or not the user exists.
+    wait = login_throttle.begin(address, email)
+    if wait is not None:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed logins. Try again later.",
+            headers={"Retry-After": str(wait)},
+        )
+
     # Rails: User.find_by(email: params[:user][:email])
     result = await db.execute(
         select(User).where(
-            User.email == body.email.lower(),
+            User.email == email,
             User.active.is_(True),
             User.deleted_at.is_(None),
         )
@@ -107,6 +120,7 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
             detail="Invalid email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    login_throttle.succeeded(address, email)
 
     token = create_access_token(
         user_id=user.id,
