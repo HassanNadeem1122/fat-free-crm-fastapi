@@ -179,7 +179,33 @@ async def run(client: AsyncClient) -> None:
     resp = await client.put(f"{API}/contacts/{private_id}/restore", headers=owner)
     check(resp.status_code == 200, "owner restores the private contact", resp.text)
 
-    for resource in ("accounts", "contacts", "leads", "opportunities"):
+    # A task about the account, due at a time in another zone.
+    resp = await client.post(
+        f"{API}/tasks",
+        json={
+            "name": f"Call {marker}",
+            "bucket": "specific_time",
+            "due_at": "2020-03-20T01:30:00+05:00",
+            "asset_type": "Account",
+            "asset_id": account["id"],
+        },
+        headers=owner,
+    )
+    check(resp.status_code == 201, "create task", resp.text)
+    task = resp.json()
+    check(task["due_at"] == "2020-03-19T20:30:00Z", "due date comes back in UTC", task["due_at"])
+    resp = await client.get(f"{API}/tasks/{task['id']}", headers=other)
+    check(resp.status_code == 404, "task is hidden from another user")
+    resp = await client.get(f"{API}/tasks/totals", headers=owner)
+    check(resp.json()["buckets"]["overdue"] == 1, "totals count it as overdue", resp.text)
+    resp = await client.get(f"{API}/tasks", params={"bucket": "overdue"}, headers=owner)
+    check([t["id"] for t in resp.json()["items"]] == [task["id"]], "list overdue tasks", resp.text)
+    resp = await client.put(f"{API}/tasks/{task['id']}/complete", headers=owner)
+    check(resp.json()["current_bucket"] == "completed_today", "complete the task", resp.text)
+    resp = await client.put(f"{API}/tasks/{task['id']}/uncomplete", headers=owner)
+    check(resp.json()["completed_at"] is None, "reopen the task", resp.text)
+
+    for resource in ("accounts", "contacts", "leads", "opportunities", "tasks"):
         resp = await client.get(f"{API}/{resource}", params={"per_page": 5}, headers=owner)
         check(resp.status_code == 200 and resp.json()["total"] >= 1, f"list {resource}", resp.text)
 

@@ -20,7 +20,7 @@
 #   Lead status values from Settings        → LeadStatus enum
 #   deleted_at (column unused upstream)    → soft delete, this port's own
 #
-# Not ported: campaigns (campaign_id is kept as a plain integer), tasks,
+# Not ported: campaigns (campaign_id is kept as a plain integer),
 # emails, comments (comment_body on create is rejected, not stored), and the
 # upstream columns zoom, teams, signal, instagram, mastodon, bluesky.
 #

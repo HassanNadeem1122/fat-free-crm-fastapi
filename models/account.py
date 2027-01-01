@@ -16,7 +16,7 @@
 #   scope :text_search                     → class method with ILIKE
 #
 # Not ported: has_many :pipeline_opportunities, billing_address and
-# shipping_address, tasks, emails, comments.
+# shipping_address, emails, comments.
 #
 # Loading: every relationship is lazy="raise". Nothing is loaded unless a
 # query asks for it (routers/common.py:load_options), which keeps list

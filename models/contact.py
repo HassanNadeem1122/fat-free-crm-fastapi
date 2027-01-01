@@ -20,7 +20,7 @@
 #   accepts_nested_attributes_for :business_address → handled in schema/router
 #   deleted_at (column unused upstream)         → soft delete, this port's own
 #
-# Not ported: tasks, emails, comments, non-business addresses, and the
+# Not ported: emails, comments, non-business addresses, and the
 # upstream columns zoom, teams, signal, instagram, mastodon, bluesky.
 #
 # Loading: every relationship is lazy="raise"; see models/account.py.

@@ -160,7 +160,7 @@ I ran these by hand unless it says CI.
 - In a new virtual environment with only `requirements-dev.txt`, `e271f3a` gave 121 passed. With the second pass in, it gives 142.
 - Coverage is 94%, which is 1,794 statements with 112 not run. Every router is at 95% or more. Most of what's missed is model scope methods that nothing calls. coverage.py says 82% unless you turn on its greenlet setting, because it loses track when SQLAlchemy switches greenlets. CI now measures this on every run and fails below 90%.
 - I started a real server with no settings, signed up, made an account and a lead, converted the lead and read the dashboard and a vCard over HTTP.
-- `scripts/smoke_test.py` makes 39 checks after `alembic upgrade head`. It passes on SQLite, and passes again on the same database.
+- `scripts/smoke_test.py` makes 47 checks after `alembic upgrade head`. It passes on SQLite, and passes again on the same database.
 - The migration goes up, matches the models and comes back down on SQLite.
 - In CI on `8b3850d`, the migration and all 39 smoke checks passed on PostgreSQL 16. That was the first time this code had touched PostgreSQL.
 - pyflakes found nothing unexpected.
@@ -212,10 +212,10 @@ An audit only covers the day you run it, so `.github/workflows/audit.yml` runs i
 
 These run on every pull request and every push to `main`.
 
-- 156 tests on Python 3.11 and 3.12, with deprecation warnings as errors
+- 229 tests on Python 3.11 and 3.12, with deprecation warnings as errors
 - Coverage, with a 90% floor
 - The new statement counts
-- The migration and the 39 smoke checks on PostgreSQL 16
+- The migrations and the 47 smoke checks on PostgreSQL 16
 
 The dependency audit runs weekly and when the requirements change.
 

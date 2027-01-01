@@ -4,6 +4,7 @@ from .account import Account, AccountContact, AccountOpportunity
 from .contact import Contact, ContactOpportunity
 from .lead import Lead
 from .opportunity import Opportunity
+from .task import Task
 from .user import User
 
 __all__ = [
@@ -15,5 +16,6 @@ __all__ = [
     "ContactOpportunity",
     "Lead",
     "Opportunity",
+    "Task",
     "User",
 ]

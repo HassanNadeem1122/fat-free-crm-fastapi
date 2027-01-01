@@ -25,12 +25,13 @@ from models.address import Address
 from models.contact import Contact, ContactOpportunity
 from models.lead import Lead
 from models.opportunity import Opportunity
+from models.task import Task
 from models.user import User
 from schemas.contact import AddressCreate
 
 from .dependencies import UserContext
 
-Entity = TypeVar("Entity", Account, Contact, Lead, Opportunity)
+Entity = TypeVar("Entity", Account, Contact, Lead, Opportunity, Task)
 
 ENTITIES = (Account, Contact, Lead, Opportunity)
 
@@ -51,14 +52,16 @@ MAX_SEARCH_LENGTH = 100
 # "Shared" records in Rails are also visible through the permissions table
 # (per user and per group). That table is not ported, so a Shared record is
 # visible to its owner and assignee only, the same as Private.
+#
+# Tasks have no access column, upstream or here, so they follow the last two
+# lines only (Rails: scope :tracked_by).
 # ---------------------------------------------------------------------------
 def visible_to(model: Type[Entity], user_id: int):
     """SQL condition: this user may see (and so change) rows of `model`."""
-    return or_(
-        model.access == "Public",
-        model.user_id == user_id,
-        model.assigned_to == user_id,
-    )
+    mine = or_(model.user_id == user_id, model.assigned_to == user_id)
+    if model is Task:
+        return mine
+    return or_(model.access == "Public", mine)
 
 
 def live_and_visible(model: Type[Entity], user_id: int):
@@ -72,6 +75,7 @@ _EMBEDDED = {
     Contact: (Contact.account, Contact.opportunities, Contact.business_address),
     Lead: (Lead.contact, Lead.business_address),
     Opportunity: (Opportunity.account, Opportunity.contacts),
+    Task: (),
 }
 
 

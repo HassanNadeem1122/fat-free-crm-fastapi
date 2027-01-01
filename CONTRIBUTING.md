@@ -30,6 +30,7 @@ Deprecation warnings also fail the suite. That's set in `pytest.ini`.
 | File | What it covers |
 |---|---|
 | `test_accounts.py`, `test_contacts.py`, `test_leads.py`, `test_opportunities.py` | Create, read, update, delete, restore and search for each module, plus lead conversion and the pipeline dashboard |
+| `test_tasks.py` | Who sees a task, due dates, completing, and the records a task is about |
 | `test_auth.py` | Registration, login, token checks, signing-key rules, CORS |
 | `test_authorization.py` | Two real users: who can see, change, link and restore what |
 | `test_regressions.py` | One test per defect found in the review |
@@ -46,12 +47,12 @@ main.py                 app, CORS, request ids, error handlers
 auth.py                 password hashing and JWT helpers
 throttle.py             limit on failed logins
 database.py             engine, session, shared column helpers
-models/                 users, accounts, contacts, leads, opportunities, addresses
+models/                 users, accounts, contacts, leads, opportunities, tasks, addresses
 schemas/                request and response models
 routers/                one router per module, shared rules in common.py
 migrations/             Alembic environment and revisions
 scripts/                smoke test
-tests/                  156 tests
+tests/                  229 tests
 docs/                   case study, reference and images
 ```
 

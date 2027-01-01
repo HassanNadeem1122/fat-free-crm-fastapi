@@ -25,6 +25,7 @@ EXPECTED_TABLES = {
     "contacts",
     "leads",
     "opportunities",
+    "tasks",
     "users",
 }
 
