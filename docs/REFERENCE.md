@@ -2,6 +2,40 @@
 
 Start with the [README](../README.md) to get it running. The server documents every parameter, field and status code at `/api/docs`. There's also `/api/redoc` and the raw schema at `/api/openapi.json`.
 
+## Try it from a terminal
+
+With the server running, this signs you up, adds a lead and converts it into a contact with an account and a deal.
+
+```bash
+API=http://localhost:8000/api/v1
+
+TOKEN=$(curl -s $API/auth/register -H 'Content-Type: application/json' \
+  -d '{"email": "sam@example.com", "password": "a-long-password"}' \
+  | python -c "import sys, json; print(json.load(sys.stdin)['access_token'])")
+
+curl -s $API/leads -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"first_name": "Ada", "last_name": "Park", "company": "Northwind"}'
+
+curl -s $API/leads/1/convert -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"account": {"name": "Northwind"},
+       "opportunity": {"name": "Annual plan", "amount": "12000", "probability": 40}}'
+```
+
+You get this back, plus the empty fields I cut here.
+
+```json
+{
+  "id": 1,
+  "lead_id": 1,
+  "full_name": "Ada Park",
+  "access": "Public",
+  "account": {"id": 1, "name": "Northwind"},
+  "opportunities": [
+    {"id": 1, "name": "Annual plan", "stage": "prospecting", "amount": "12000.00"}
+  ]
+}
+```
+
 ## Configuration
 
 | Variable | Default | Purpose |

@@ -49,7 +49,7 @@ models/                 users, accounts, contacts, leads, opportunities, address
 schemas/                request and response models
 routers/                one router per module, shared rules in common.py
 migrations/             Alembic environment and revisions
-scripts/                smoke test, and the script that draws the README charts
+scripts/                smoke test
 tests/                  142 tests
 docs/                   case study, reference and images
 ```
