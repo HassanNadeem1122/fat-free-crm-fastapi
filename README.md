@@ -17,7 +17,9 @@ Each square is a test. My first version said it was tested, but on a fresh insta
 
 ## Getting started
 
-You can click around in the [live demo](https://fat-free-crm-fastapi.vercel.app/api/docs). It forgets everything now and then, so don't put real details in it. For a copy of your own, [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/HassanNadeem1122/fat-free-crm-fastapi)
+You can click around in the [live demo](https://fat-free-crm-fastapi.vercel.app/api/docs). It forgets everything now and then, so don't put real details in it. Codespaces gives you a copy of your own.
+
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/HassanNadeem1122/fat-free-crm-fastapi)
 
 To run it on your own machine you need Python 3.11 or 3.12.
 
