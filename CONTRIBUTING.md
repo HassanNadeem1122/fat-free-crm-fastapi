@@ -60,3 +60,6 @@ docs/                   case study, reference and images
 - If you change a model, add an Alembic revision. `tests/test_migrations.py` fails until the two agree.
 - If you port something from Rails, name the upstream file in a comment.
 - CI runs the suite on Python 3.11 and 3.12, plus the migrations and smoke test on PostgreSQL 16.
+- If people will notice the change, add a line to [CHANGELOG.md](CHANGELOG.md).
+
+One person looks after this, so a review can take a few days. Everyone here follows the [code of conduct](CODE_OF_CONDUCT.md). Your contribution is published under the [MIT license](LICENSE).

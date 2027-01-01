@@ -1,0 +1,22 @@
+name: Something doesn't work
+description: A wrong answer, a crash, or a mistake in the docs.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: request
+    attributes:
+      label: The request that shows it
+      description: A curl command or a few lines of Python. Leave out tokens and real people's details.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      placeholder: commit or release, Python 3.12, SQLite or PostgreSQL 16
