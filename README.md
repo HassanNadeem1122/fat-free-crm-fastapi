@@ -71,7 +71,7 @@ Most files have comments that name the Rails code they replace, so you can read 
 ## Before you use it
 
 - Campaigns, tasks, emails, comments, tags and the admin area aren't ported. [Here's the full list](docs/REFERENCE.md#what-is-not-ported).
-- Anyone can sign up, and login has no rate limit.
+- Anyone can sign up.
 - Logging out doesn't cancel the token. It lasts 24 hours.
 - The tests run on SQLite. On PostgreSQL, CI runs the migrations and a smoke test.
 - I matched Fat Free CRM by reading its code and never ran the two side by side.

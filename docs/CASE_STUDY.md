@@ -212,7 +212,7 @@ An audit only covers the day you run it, so `.github/workflows/audit.yml` runs i
 
 These run on every pull request and every push to `main`.
 
-- 142 tests on Python 3.11 and 3.12, with deprecation warnings as errors
+- 156 tests on Python 3.11 and 3.12, with deprecation warnings as errors
 - Coverage, with a 90% floor
 - The new statement counts
 - The migration and the 39 smoke checks on PostgreSQL 16
@@ -236,7 +236,7 @@ CI doesn't cover these, and there's no file for them in the repo.
 - vCard filenames are cleaned up and tested, but I didn't check how uvicorn treats a line break in that header.
 - I haven't timed anything against the Rails app.
 - Shared works like Private because the permissions table isn't ported.
-- Tokens last 24 hours. Logout doesn't revoke them, there are no refresh tokens and login has no rate limit.
+- Tokens last 24 hours. Logout doesn't revoke them and there are no refresh tokens.
 - [The reference](REFERENCE.md#what-is-not-ported) lists what isn't ported and what behaves differently. The `role` column on the contact-opportunity link isn't ported either.
 
 ### Found by the scans and left as they are

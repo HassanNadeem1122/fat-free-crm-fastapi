@@ -152,6 +152,8 @@ A few things also behave differently. Upstream means Fat Free CRM at commit `6ac
 - An opportunity with no amount or no probability has a weighted amount of `null` here. Upstream gives 0.
 - Upstream ships with sign-up turned off. Here anyone can register.
 
-Logout just tells the client to drop its token. Tokens last 24 hours, with no refresh tokens and no way to revoke one. Login has no rate limit.
+Logout just tells the client to drop its token. Tokens last 24 hours, with no refresh tokens and no way to revoke one.
+
+After 10 failed logins in five minutes from one address on one email, or 100 on any emails, login answers 429 with a `Retry-After` header. Upstream doesn't turn on Devise's lock. Here an account is never locked for everybody, so nobody can keep somebody else out.
 
 I matched upstream by reading its source, and the tests pin down how I understood it. I haven't run the two apps side by side. Table and column names follow upstream's `db/schema.rb`.
