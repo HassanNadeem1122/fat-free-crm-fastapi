@@ -24,7 +24,7 @@
 #   probability: integer (0-100)           → validated in schema
 #   stage: from Setting.unroll(:opportunity_stage) → OpportunityStage enum
 #
-# Not ported: campaigns (campaign_id is a plain integer), tasks, emails,
+# Not ported: campaigns (campaign_id is a plain integer), emails,
 # comments, contact_opportunities.role, the assignment notification email
 # (EntityObserver), and OpportunityObserver: upstream sets probability to 100
 # or 0 and adjusts campaign revenue when an opportunity is won or lost.

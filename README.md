@@ -15,7 +15,7 @@ Each square is a test. My first version said it was tested, but on a fresh insta
 
 ## What is this?
 
-A CRM keeps track of the people a business sells to. [Fat Free CRM](https://github.com/fatfreecrm/fat_free_crm) is one written in Ruby on Rails. This is the backend of four of its modules in Python, with FastAPI, async SQLAlchemy 2 and Pydantic 2.
+A CRM keeps track of the people a business sells to. [Fat Free CRM](https://github.com/fatfreecrm/fat_free_crm) is one written in Ruby on Rails. This is the backend of five of its modules in Python, with FastAPI, async SQLAlchemy 2 and Pydantic 2.
 
 It's useful if you want a small CRM API to build on, or if you know Rails and want to see how the same thing looks in FastAPI.
 
@@ -70,7 +70,7 @@ Most files have comments that name the Rails code they replace, so you can read 
 
 ## Before you use it
 
-- Campaigns, tasks, emails, comments, tags and the admin area aren't ported. [Here's the full list](docs/REFERENCE.md#what-is-not-ported).
+- Campaigns, emails, comments, tags and the admin area aren't ported. [Here's the full list](docs/REFERENCE.md#what-is-not-ported).
 - Anyone can sign up.
 - Logging out doesn't cancel the token. It lasts 24 hours.
 - The tests run on SQLite. On PostgreSQL, CI runs the migrations and a smoke test.

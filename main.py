@@ -51,6 +51,7 @@ from routers import (  # noqa: E402
     contacts_router,
     leads_router,
     opportunities_router,
+    tasks_router,
 )
 
 
@@ -99,8 +100,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Fat Free CRM on FastAPI",
     description=(
-        "API for four Fat Free CRM modules (accounts, contacts, leads and "
-        "opportunities), rewritten from Ruby on Rails in FastAPI. "
+        "API for five Fat Free CRM modules (accounts, contacts, leads, "
+        "opportunities and tasks), rewritten from Ruby on Rails in FastAPI. "
         "The README lists what is not ported."
     ),
     version="1.0.0",
@@ -227,6 +228,9 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
 #   end
 #   resources :accounts
 #   resources :opportunities
+#   resources :tasks do
+#     member { put :complete; put :uncomplete }
+#   end
 # ---------------------------------------------------------------------------
 API_PREFIX = "/api/v1"
 
@@ -235,6 +239,7 @@ app.include_router(accounts_router, prefix=API_PREFIX)
 app.include_router(contacts_router, prefix=API_PREFIX)
 app.include_router(leads_router, prefix=API_PREFIX)
 app.include_router(opportunities_router, prefix=API_PREFIX)
+app.include_router(tasks_router, prefix=API_PREFIX)
 
 
 # ---------------------------------------------------------------------------

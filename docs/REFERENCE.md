@@ -63,11 +63,13 @@ uvicorn main:app
 
 Every record is Public, Private or Shared. You can see it if it's Public, you created it or it's assigned to you. Anything else is a 404, so the API never gives away that a record exists. Editing, deleting, restoring and linking follow the same rule, and so do related records inside a response.
 
+Tasks have no such setting. Only the person who made a task and the person it's assigned to can see it. To point a task at a record, you have to be able to see that record.
+
 Shared works like Private here because the table of per-user and per-group permissions isn't ported.
 
 ## Endpoints
 
-There are 35 under `/api/v1`, and `GET /health`.
+There are 44 under `/api/v1`, and `GET /health`.
 
 ```
 POST   /auth/register
@@ -109,11 +111,29 @@ GET    /opportunities/{id}
 PATCH  /opportunities/{id}
 DELETE /opportunities/{id}
 PUT    /opportunities/{id}/restore
+
+GET    /tasks
+POST   /tasks
+GET    /tasks/totals
+GET    /tasks/{id}
+PATCH  /tasks/{id}
+DELETE /tasks/{id}
+PUT    /tasks/{id}/restore
+PUT    /tasks/{id}/complete
+PUT    /tasks/{id}/uncomplete
 ```
 
 Errors always look like `{"error": "..."}`. Validation errors add an `"errors"` object with a message per field.
 
-Lead status, lead source and opportunity stage use the default lists from Fat Free CRM's `config/settings.default.yml`. An admin can change those lists there. Here they're fixed in code.
+Lead status, lead source, opportunity stage and task category use the default lists from Fat Free CRM's `config/settings.default.yml`. An admin can change those lists there. Here they're fixed in code.
+
+### Tasks
+
+`GET /tasks` has three views. `pending` is what you have to do, `assigned` is what you gave to others, and `completed` is what you've done. `GET /tasks/totals` counts each view by bucket, and `?bucket=` lists one bucket.
+
+You say when a task is due with one of eight buckets, from `overdue` and `due_asap` to `due_later`. `specific_time` also needs a `due_at`. The answer has a `current_bucket` too, because a task for today is overdue tomorrow.
+
+Days and weeks are counted in UTC, and a week starts on Monday.
 
 If you wrote a client for the first version, some of it will break. The [case study](CASE_STUDY.md#changes-that-break-a-client-of-the-first-version) lists what changed.
 
@@ -135,7 +155,7 @@ Callbacks became SQLAlchemy events. Each entity has one hook, and it fills a col
 
 These parts of Fat Free CRM aren't here.
 
-- Campaigns, tasks, emails and comments
+- Campaigns, emails and comments
 - The activity timeline and the admin area
 - Tags and custom fields
 - Permissions for Shared records
@@ -150,6 +170,9 @@ A few things also behave differently. Upstream means Fat Free CRM at commit `6ac
 - Delete keeps the row and you can restore it. Upstream removes the row for good.
 - Upstream sets probability to 100 or 0 and adjusts campaign revenue when an opportunity is won or lost. This port does neither.
 - An opportunity with no amount or no probability has a weighted amount of `null` here. Upstream gives 0.
+- Upstream can list a task in two buckets at once, for example "tomorrow" and "next week" on a Sunday. Here it's always in one.
+- Renaming or reopening a task keeps its due date. Upstream works the date out again, and won't reopen a task with a specific time.
+- Deleting an account, contact, lead or opportunity keeps its tasks, because you can restore it. Upstream deletes them.
 - Upstream ships with sign-up turned off. Here anyone can register.
 
 Logout just tells the client to drop its token. Tokens last 24 hours, with no refresh tokens and no way to revoke one.

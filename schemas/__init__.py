@@ -15,6 +15,7 @@ from .opportunity import (
     OpportunityList,
     OpportunityDashboard,
 )
+from .task import TaskCreate, TaskUpdate, TaskResponse, TaskList, TaskTotals
 
 __all__ = [
     "AccountCreate", "AccountUpdate", "AccountResponse", "AccountList",
@@ -22,4 +23,5 @@ __all__ = [
     "LeadCreate", "LeadUpdate", "LeadResponse", "LeadList", "LeadConvert",
     "OpportunityCreate", "OpportunityUpdate", "OpportunityResponse", "OpportunityList",
     "OpportunityDashboard",
+    "TaskCreate", "TaskUpdate", "TaskResponse", "TaskList", "TaskTotals",
 ]
